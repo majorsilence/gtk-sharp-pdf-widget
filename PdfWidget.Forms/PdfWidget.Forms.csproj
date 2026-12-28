@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+	<PropertyGroup>
+		<OutputType>WinExe</OutputType>
+		<TargetFramework>net10.0</TargetFramework>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<Nullable>enable</Nullable>
+	</PropertyGroup>
+	<ItemGroup>
+		<ProjectReference Include="..\Majorsilence.PdfWidget.FormsPdf\Majorsilence.PdfWidget.FormsPdf.csproj" />
+	</ItemGroup>
+	<ItemGroup>
+		<PackageReference Include="Majorsilence.Forms.Avalonia" Version="26.13.0" />
+	</ItemGroup>
+</Project>

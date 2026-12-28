@@ -9,6 +9,10 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Majorsilence.PdfWidget.GtkP
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Majorsilence.PdfWidget.AvaloniaPdf", "Majorsilence.PdfWidget.AvaloniaPdf\Majorsilence.PdfWidget.AvaloniaPdf.csproj", "{BBE812A8-594E-44BA-8A9C-5106D978A792}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Majorsilence.PdfWidget.FormsPdf", "Majorsilence.PdfWidget.FormsPdf\Majorsilence.PdfWidget.FormsPdf.csproj", "{590780AE-FB8D-4127-938C-91BB0675654D}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PdfWidget.Forms", "PdfWidget.Forms\PdfWidget.Forms.csproj", "{70F04897-0BF6-428E-864F-D978C059DC67}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -27,6 +31,14 @@ Global
 		{BBE812A8-594E-44BA-8A9C-5106D978A792}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{BBE812A8-594E-44BA-8A9C-5106D978A792}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{BBE812A8-594E-44BA-8A9C-5106D978A792}.Release|Any CPU.Build.0 = Release|Any CPU
+		{590780AE-FB8D-4127-938C-91BB0675654D}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{590780AE-FB8D-4127-938C-91BB0675654D}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{590780AE-FB8D-4127-938C-91BB0675654D}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{590780AE-FB8D-4127-938C-91BB0675654D}.Release|Any CPU.Build.0 = Release|Any CPU
+		{70F04897-0BF6-428E-864F-D978C059DC67}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{70F04897-0BF6-428E-864F-D978C059DC67}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{70F04897-0BF6-428E-864F-D978C059DC67}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{70F04897-0BF6-428E-864F-D978C059DC67}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

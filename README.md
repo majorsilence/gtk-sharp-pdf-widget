@@ -43,6 +43,24 @@ await pdfWidget.LoadPdfAsync("https://www.gnu.org/licenses/quick-guide-gplv3.pdf
 ```
 
 
+## Majorsilence.Forms
+
+`Majorsilence.PdfWidget.FormsPdf` is the same viewer as a [Majorsilence.Forms](https://github.com/majorsilence/Majorsilence.Forms) control.
+It offers open, save, print, zoom, page navigation and drag to copy text.
+
+```cs
+var pdfWidget = new Majorsilence.PdfWidget.FormsPdf.PdfWidget { Dock = DockStyle.Fill };
+form.Controls.Add(pdfWidget);
+await pdfWidget.LoadPdfAsync("https://www.gnu.org/licenses/quick-guide-gplv3.pdf");
+```
+
+The application also needs a Majorsilence.Forms backend, such as `Majorsilence.Forms.Avalonia`.
+See PdfWidget.Forms for a working example (requires .NET 10):
+
+```bash
+dotnet run --project PdfWidget.Forms -- path/or/url/to/file.pdf
+```
+
 ### Development
 
 ### Requirements
