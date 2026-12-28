@@ -14,25 +14,33 @@ namespace Majorsilence.PdfWidget.FormsPdf;
 /// </summary>
 public class PdfWidget : UserControl
 {
-    private const int PageSpacing = 6;
+    private const int PageSpacing = 16;
+    private const int ToolbarHeight = 48;
     private const float MinZoom = 0.25f;
     private const float MaxZoom = 5f;
     private const float PrintDpi = 200f;
 
-    private readonly FlowLayoutPanel toolbar;
+    private readonly Panel toolbar;
     private readonly Panel viewer;
-    private readonly NumericUpDown pageNumber;
+    private readonly TextBox pageNumber;
     private readonly Label pageCountLabel;
-    private readonly List<Button> documentButtons = new();
+    private readonly Label zoomLabel;
+    private readonly ToolTip toolTip = new();
+    private readonly List<ToolbarButton> documentButtons = new();
     private readonly List<PictureBox> pageBoxes = new();
     private readonly List<string> downloads = new();
 
     private PdfDocument? pdf;
-    private bool syncingPageNumber;
+    private int currentPage;
 
     // Not every way of scrolling raises an event (the mouse wheel raises none), so the position is polled.
     private readonly Majorsilence.Forms.Timer scrollWatcher = new() { Interval = 100 };
     private int lastScroll;
+
+    private readonly Control[] leftGroup;
+    private readonly Control[] centerGroup;
+    private readonly Control[] endButtons;
+    private readonly Control[] rightGroup;
 
     private PictureBox? selectionBox;
     private Point selectionStart;
@@ -42,28 +50,48 @@ public class PdfWidget : UserControl
     /// <summary>Creates an empty viewer. Use the Open button or <see cref="LoadPdf"/> to show a document.</summary>
     public PdfWidget()
     {
-        viewer = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
-        toolbar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 40 };
+        viewer = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(0, 0, PageSpacing, PageSpacing) };
+        viewer.BackColor = Palette.Canvas;
+        viewer.Paint += OnViewerPaint;
+        viewer.SizeChanged += (_, _) => ArrangePages();
 
-        AddButton("Open", async () => await OpenWithDialogAsync(), needsDocument: false);
-        AddButton("Save", async () => await SaveWithDialogAsync());
-        AddButton("Print", Print);
-        AddButton("Zoom In", ZoomIn);
-        AddButton("Zoom Out", ZoomOut);
-        AddButton("First", () => CurrentPage = 0);
-        AddButton("Previous", () => CurrentPage--);
-        AddButton("Next", () => CurrentPage++);
-        AddButton("Last", () => CurrentPage = PageCount - 1);
-
-        pageNumber = new NumericUpDown { Width = 70, Minimum = 0, Maximum = 0, Enabled = false };
-        pageNumber.ValueChanged += (_, _) =>
+        toolbar = new Panel { Dock = DockStyle.Top, Height = ToolbarHeight };
+        toolbar.BackColor = Palette.Toolbar;
+        toolbar.SizeChanged += (_, _) => ArrangeToolbar();
+        toolbar.Paint += (_, e) =>
         {
-            if (!syncingPageNumber) ScrollToPage(CurrentPage);
+            using var pen = new Pen(Palette.Border);
+            e.Graphics.DrawLine(pen, 0, toolbar.Height - 1, toolbar.Width, toolbar.Height - 1);
         };
+
+        var open = AddButton(ToolbarIcon.Open, "Open", async () => await OpenWithDialogAsync(), needsDocument: false);
+        var save = AddButton(ToolbarIcon.Save, "Save", async () => await SaveWithDialogAsync());
+        var print = AddButton(ToolbarIcon.Print, "Print", Print);
+        var first = AddButton(ToolbarIcon.First, "First page", () => CurrentPage = 0);
+        var previous = AddButton(ToolbarIcon.Previous, "Previous page", () => CurrentPage--);
+        var next = AddButton(ToolbarIcon.Next, "Next page", () => CurrentPage++);
+        var last = AddButton(ToolbarIcon.Last, "Last page", () => CurrentPage = PageCount - 1);
+        var zoomOut = AddButton(ToolbarIcon.ZoomOut, "Zoom out", ZoomOut);
+        var zoomIn = AddButton(ToolbarIcon.ZoomIn, "Zoom in", ZoomIn);
+
+        pageNumber = new TextBox { Size = new Size(48, 28), TextAlign = HorizontalAlignment.Center, Enabled = false, AccessibleName = "Page number" };
+        pageNumber.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode != Keys.Enter) return;
+            e.SuppressKeyPress = true;
+            CommitPageNumber();
+        };
+        pageNumber.LostFocus += (_, _) => CommitPageNumber();
+
+        pageCountLabel = CreateLabel(0, ContentAlignment.MiddleLeft);
+        zoomLabel = CreateLabel(52, ContentAlignment.MiddleCenter);
+        zoomLabel.Text = "100%";
         toolbar.Controls.Add(pageNumber);
 
-        pageCountLabel = new Label { Width = 60, Height = 28 };
-        toolbar.Controls.Add(pageCountLabel);
+        leftGroup = [open, save, print];
+        centerGroup = [first, previous, pageNumber, pageCountLabel, next, last];
+        endButtons = [first, last];
+        rightGroup = [zoomOut, zoomLabel, zoomIn];
 
         scrollWatcher.Tick += (_, _) => OnScrolled();
         scrollWatcher.Start();
@@ -71,6 +99,7 @@ public class PdfWidget : UserControl
         // Docking is applied from the last control added to the first.
         Controls.Add(viewer);
         Controls.Add(toolbar);
+        ArrangeToolbar();
     }
 
     /// <summary>The number of pages in the loaded document, or 0 when nothing is loaded.</summary>
@@ -79,11 +108,12 @@ public class PdfWidget : UserControl
     /// <summary>The zero-based index of the current page. Values outside the document are clamped.</summary>
     public int CurrentPage
     {
-        get => PageCount == 0 ? 0 : (int)pageNumber.Value - 1;
+        get => currentPage;
         set
         {
             if (PageCount == 0) return;
-            pageNumber.Value = Math.Clamp(value, 0, PageCount - 1) + 1;
+            SetCurrentPage(Math.Clamp(value, 0, PageCount - 1));
+            ScrollToPage(currentPage);
         }
     }
 
@@ -173,12 +203,102 @@ public class PdfWidget : UserControl
         return document;
     }
 
-    private void AddButton(string text, Action action, bool needsDocument = true)
+    private ToolbarButton AddButton(ToolbarIcon icon, string description, Action action, bool needsDocument = true)
     {
-        var button = new Button { Text = text, Width = 80, Height = 28, Enabled = !needsDocument };
+        var button = new ToolbarButton(icon, description) { Enabled = !needsDocument };
         button.Click += (_, _) => action();
         if (needsDocument) documentButtons.Add(button);
+        toolTip.SetToolTip(button, description);
         toolbar.Controls.Add(button);
+        return button;
+    }
+
+    private Label CreateLabel(int width, ContentAlignment alignment)
+    {
+        var label = new Label { Size = new Size(width, 28), TextAlign = alignment };
+        label.BackColor = Palette.Toolbar;
+        label.ForeColor = Palette.Text;
+        toolbar.Controls.Add(label);
+        return label;
+    }
+
+    // File actions on the left, page navigation in the middle, zoom on the right.
+    private void ArrangeToolbar()
+    {
+        const int margin = 8, gap = 4;
+        static int WidthOf(IEnumerable<Control> group) => group.Sum(c => c.Width + gap) - gap;
+
+        void Place(IEnumerable<Control> group, int x)
+        {
+            foreach (var control in group)
+            {
+                control.Location = new Point(x, (ToolbarHeight - 1 - control.Height) / 2);
+                x += control.Width + gap;
+            }
+        }
+
+        // A narrow window does without the first and last page buttons, so that zoom stays in view.
+        bool compact = toolbar.Width < WidthOf(leftGroup) + WidthOf(centerGroup) + WidthOf(rightGroup) + margin * 4;
+        foreach (var button in endButtons) button.Visible = !compact;
+        var middle = compact ? centerGroup.Except(endButtons).ToArray() : centerGroup;
+
+        // The groups follow one another when there is no room to center the middle one.
+        int leftEnd = margin + WidthOf(leftGroup) + margin;
+        int center = Math.Max(leftEnd, (toolbar.Width - WidthOf(middle)) / 2);
+        int right = Math.Max(center + WidthOf(middle) + margin, toolbar.Width - margin - WidthOf(rightGroup));
+
+        Place(leftGroup, margin);
+        Place(middle, center);
+        Place(rightGroup, right);
+    }
+
+    private void SetCurrentPage(int page)
+    {
+        currentPage = page;
+        pageNumber.Text = (page + 1).ToString();
+    }
+
+    private void CommitPageNumber()
+    {
+        if (PageCount == 0) return;
+
+        if (int.TryParse(pageNumber.Text, out int page) && page - 1 != currentPage)
+            CurrentPage = Math.Clamp(page, 1, PageCount) - 1;
+        else
+            SetCurrentPage(currentPage);
+    }
+
+    // Centers each page, keeping the current scroll position.
+    private void ArrangePages()
+    {
+        if (pageBoxes.Count == 0) return;
+
+        var scroll = viewer.AutoScrollPosition;
+        int width = viewer.ClientSize.Width - (viewer.VerticalScroll.Visible ? SystemInformation.VerticalScrollBarWidth : 0);
+        int top = PageSpacing;
+
+        foreach (var box in pageBoxes)
+        {
+            int left = Math.Max(PageSpacing, (width - box.Width) / 2);
+            box.Location = new Point(left + scroll.X, top + scroll.Y);
+            top += box.Height + PageSpacing;
+        }
+
+        viewer.Invalidate();
+    }
+
+    // A soft shadow under each page.
+    private void OnViewerPaint(object? sender, PaintEventArgs e)
+    {
+        using var near = new SolidBrush(Color.FromArgb(26, 15, 23, 42));
+        using var far = new SolidBrush(Color.FromArgb(12, 15, 23, 42));
+
+        foreach (var box in pageBoxes)
+        {
+            var page = box.Bounds;
+            e.Graphics.FillRectangle(far, page.X - 3, page.Y - 1, page.Width + 6, page.Height + 6);
+            e.Graphics.FillRectangle(near, page.X - 1, page.Y, page.Width + 2, page.Height + 2);
+        }
     }
 
     private async Task OpenWithDialogAsync()
@@ -221,14 +341,11 @@ public class PdfWidget : UserControl
         RenderPages();
         previous?.Dispose();
 
-        syncingPageNumber = true;
-        pageNumber.Maximum = document.Pages;
-        pageNumber.Minimum = 1;
-        pageNumber.Value = 1;
-        syncingPageNumber = false;
-
         pageNumber.Enabled = true;
+        SetCurrentPage(0);
         pageCountLabel.Text = "/ " + document.Pages;
+        pageCountLabel.Width = TextRenderer.MeasureText(pageCountLabel.Text, pageCountLabel.Font).Width + 8;
+        ArrangeToolbar();
         foreach (var button in documentButtons) button.Enabled = true;
         ScrollToPage(0);
     }
@@ -240,16 +357,15 @@ public class PdfWidget : UserControl
 
         int page = CurrentPage;
         Zoom = zoom;
+        zoomLabel.Text = $"{Math.Round(zoom * 100)}%";
         RenderPages();
         CurrentPage = page;
-        ScrollToPage(page);
     }
 
     private void RenderPages()
     {
         ClearPages();
 
-        int top = 0;
         for (int i = 0; i < pdf!.Pages; i++)
         {
             var image = RenderPage(pdf, i, Zoom);
@@ -257,7 +373,6 @@ public class PdfWidget : UserControl
             {
                 Image = image,
                 BackColor = Color.White,
-                Location = new Point(0, top),
                 Size = new Size(image.Width, image.Height),
                 Tag = i
             };
@@ -267,8 +382,11 @@ public class PdfWidget : UserControl
             box.Paint += OnPagePaint;
             pageBoxes.Add(box);
             viewer.Controls.Add(box);
-            top += image.Height + PageSpacing;
         }
+
+        ArrangePages();
+        // The first pass can bring up a scroll bar, which changes the width to center in.
+        ArrangePages();
     }
 
     private void ClearPages()
@@ -334,9 +452,7 @@ public class PdfWidget : UserControl
         int middle = viewer.Height / 2;
         int index = Math.Max(0, pageBoxes.FindLastIndex(box => box.Top <= middle));
 
-        syncingPageNumber = true;
-        pageNumber.Value = index + 1;
-        syncingPageNumber = false;
+        SetCurrentPage(index);
     }
 
     private void OnPageMouseDown(object? sender, MouseEventArgs e)
@@ -373,7 +489,7 @@ public class PdfWidget : UserControl
     {
         if (sender != selectionBox) return;
 
-        using var brush = new SolidBrush(Color.FromArgb(76, 0, 0, 255));
+        using var brush = new SolidBrush(Palette.Selection);
         e.Graphics.FillRectangle(brush, Selection);
     }
 
@@ -419,6 +535,7 @@ public class PdfWidget : UserControl
         if (disposing)
         {
             scrollWatcher.Dispose();
+            toolTip.Dispose();
             ClearPages();
             pdf?.Dispose();
             pdf = null;
