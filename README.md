@@ -1,17 +1,17 @@
 # GTK Sharp PDF Widget
 
-This is a Pdfium-based GTK PDF viewer. It demonstrates using C# with .NET 8 to load a PDF into a GTK widget.
+This is a Pdfium-based GTK PDF viewer. It demonstrates using C# with .NET to load a PDF into a GTK widget.
 
 ## Features
 
 - Load and display PDF files in a GTK widget.
-- Built with C# and .NET 8.
+- Built with C# for .NET 8, .NET 10 and .NET 11.
 - Utilizes Pdfium for PDF rendering.
 
 ## Usuage
 
 ```bash
-dotnet add package Majorsilence.PdfWidget.GtkPdf --version 2.0.2
+dotnet add package Majorsilence.PdfWidget.GtkPdf --version 2.1.0
 ```
 
 See the PdfWidget.sln for a working example.
@@ -57,17 +57,17 @@ await pdfWidget.LoadPdfAsync("https://www.gnu.org/licenses/quick-guide-gplv3.pdf
 ```
 
 The application also needs a Majorsilence.Forms backend, such as `Majorsilence.Forms.Avalonia`.
-See PdfWidget.Forms for a working example (requires .NET 10):
+See PdfWidget.Forms for a working example:
 
 ```bash
-dotnet run --project PdfWidget.Forms -- path/or/url/to/file.pdf
+dotnet run --project PdfWidget.Forms -f net10.0 -- path/or/url/to/file.pdf
 ```
 
 ### Development
 
 ### Requirements
 
-- .NET 8
+- .NET 11 SDK (builds the net8.0, net10.0 and net11.0 targets)
 - GTK 3
 
 ### NuGet Packages
@@ -99,8 +99,15 @@ This project references the following NuGet packages:
     ```
 5. Run the application:
     ```sh
-    dotnet run
+    dotnet run --project PdfWidget -f net10.0
     ```
+
+## Releasing
+
+1. Set `<Version>` in `Directory.Build.props` and merge to master.
+2. Tag that commit and push the tag: `git tag v2.1.0 && git push origin v2.1.0`.
+3. The Release workflow builds, packs and creates a draft GitHub release.
+4. Publish the draft. That pushes the packages to nuget.org with trusted publishing.
 
 ## License
 

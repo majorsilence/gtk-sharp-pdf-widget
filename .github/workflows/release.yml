@@ -1,0 +1,68 @@
+name: Build and release
+
+# Pull requests and master: build and pack, to verify nothing is broken.
+# Tag push (v2.1.0): the same, then a DRAFT GitHub release holding the packages.
+# Publishing that draft triggers publish-nuget.yml. This workflow has no nuget.org credentials.
+
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x
+
+      - name: Check the tag matches the version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(dotnet msbuild Majorsilence.PdfWidget.GtkPdf -getProperty:Version)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Directory.Build.props"
+            exit 1
+          fi
+
+      - name: Build
+        run: dotnet build PdfWidget.sln -c Release
+
+      - name: Pack
+        run: dotnet pack PdfWidget.sln -c Release --no-build -o nupkg
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nupkg
+          path: nupkg/
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: pack
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: nupkg
+          path: nupkg
+
+      - name: Create draft GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" nupkg/* --draft --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
