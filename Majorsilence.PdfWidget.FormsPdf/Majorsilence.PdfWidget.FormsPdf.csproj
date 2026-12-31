@@ -2,6 +2,7 @@
 
 	<PropertyGroup>
 		<IsPackable>true</IsPackable>
+		<IsAotCompatible>true</IsAotCompatible>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>

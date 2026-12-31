@@ -11,7 +11,7 @@ This is a Pdfium-based GTK PDF viewer. It demonstrates using C# with .NET to loa
 ## Usuage
 
 ```bash
-dotnet add package Majorsilence.PdfWidget.GtkPdf --version 2.1.0
+dotnet add package Majorsilence.PdfWidget.GtkPdf --version 2.1.1
 ```
 
 See the PdfWidget.sln for a working example.
@@ -105,7 +105,7 @@ This project references the following NuGet packages:
 ## Releasing
 
 1. Set `<Version>` in `Directory.Build.props` and merge to master.
-2. Tag that commit and push the tag: `git tag v2.1.0 && git push origin v2.1.0`.
+2. Tag that commit and push the tag: `git tag v2.1.1 && git push origin v2.1.1`.
 3. The Release workflow builds, packs and creates a draft GitHub release.
 4. Publish the draft. That pushes the packages to nuget.org with trusted publishing.
 
