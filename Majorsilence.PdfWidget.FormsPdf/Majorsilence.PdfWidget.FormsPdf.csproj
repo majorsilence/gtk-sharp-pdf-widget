@@ -1,28 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
 	<PropertyGroup>
-		<TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+		<IsPackable>true</IsPackable>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-		<GeneratePackageOnBuild>true</GeneratePackageOnBuild>
-		<AssemblyVersion>2.0.2</AssemblyVersion>
-		<FileVersion>2.0.2</FileVersion>
-		<Version>2.0.2</Version>
-		<Deterministic>true</Deterministic>
-		<GenerateAssemblyInfo>true</GenerateAssemblyInfo>
 		<Description>
 			FormsPdf is a control for displaying PDF files in a Majorsilence.Forms application.
 		</Description>
-		<PackageReadmeFile>README.md</PackageReadmeFile>
-
-		<PackageProjectUrl>https://github.com/majorsilence/gtk-sharp-pdf-widget</PackageProjectUrl>
-		<RepositoryUrl>https://github.com/majorsilence/gtk-sharp-pdf-widget</RepositoryUrl>
-		<PackageLicenseExpression>MIT</PackageLicenseExpression>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<PackageTags>majorsilence.forms winforms pdf viewer</PackageTags>
-		<IncludeSymbols>true</IncludeSymbols>
-		<SymbolPackageFormat>snupkg</SymbolPackageFormat>
 	</PropertyGroup>
 
 	<ItemGroup>

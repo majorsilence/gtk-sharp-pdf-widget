@@ -1,0 +1,31 @@
+<Project>
+
+	<!-- Every project builds for the same frameworks. Building needs the .NET 11 SDK. -->
+	<PropertyGroup>
+		<TargetFrameworks>net8.0;net10.0;net11.0</TargetFrameworks>
+	</PropertyGroup>
+
+	<!-- Runtime async needs the .NET 11 runtime; older frameworks keep compiler-generated state machines. -->
+	<PropertyGroup Condition="'$(TargetFramework)' == 'net11.0'">
+		<Features>$(Features);runtime-async=on</Features>
+	</PropertyGroup>
+
+	<!-- The one place the version is set. A release tag (v2.1.0) must match it. -->
+	<PropertyGroup>
+		<Version>2.1.0</Version>
+		<Deterministic>true</Deterministic>
+	</PropertyGroup>
+
+	<!-- Only the widget libraries opt in to packing, with IsPackable in their own csproj. -->
+	<PropertyGroup>
+		<IsPackable>false</IsPackable>
+		<Authors>Majorsilence</Authors>
+		<PackageReadmeFile>README.md</PackageReadmeFile>
+		<PackageProjectUrl>https://github.com/majorsilence/gtk-sharp-pdf-widget</PackageProjectUrl>
+		<RepositoryUrl>https://github.com/majorsilence/gtk-sharp-pdf-widget</RepositoryUrl>
+		<PackageLicenseExpression>MIT</PackageLicenseExpression>
+		<IncludeSymbols>true</IncludeSymbols>
+		<SymbolPackageFormat>snupkg</SymbolPackageFormat>
+	</PropertyGroup>
+
+</Project>

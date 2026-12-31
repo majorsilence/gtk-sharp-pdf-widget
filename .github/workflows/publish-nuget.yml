@@ -1,0 +1,57 @@
+name: Publish to nuget.org
+
+# Runs when someone publishes the draft release that release.yml created, and pushes the
+# packages attached to it. Uses trusted publishing (OIDC): no API key is stored.
+#
+# One-time setup:
+#   nuget.org -> username -> Trusted Publishing -> add policy
+#     Repository Owner: majorsilence
+#     Repository:       gtk-sharp-pdf-widget
+#     Workflow File:    publish-nuget.yml
+#     Environment:      (blank)
+#   GitHub -> Settings -> Secrets and variables -> Actions -> Variables
+#     NUGET_USER: the nuget.org profile name that created the policy
+#
+# Run it by hand with a tag to retry; versions already on nuget.org are skipped.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag of a published release (e.g. v2.1.0)'
+        required: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - name: Download the release's packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release download "$RELEASE_TAG" --dir nupkg --pattern '*.nupkg' --pattern '*.snupkg'
+          ls -lh nupkg
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x
+
+      - name: NuGet login (OIDC)
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ vars.NUGET_USER }}
+
+      # Each .snupkg is pushed along with the .nupkg beside it.
+      - name: Push to nuget.org
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: dotnet nuget push "nupkg/*.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
