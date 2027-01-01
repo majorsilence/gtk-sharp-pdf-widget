@@ -6,7 +6,7 @@ name: Publish to nuget.org
 # One-time setup:
 #   nuget.org -> username -> Trusted Publishing -> add policy
 #     Repository Owner: majorsilence
-#     Repository:       gtk-sharp-pdf-widget
+#     Repository:       Majorsilence.PdfWidget
 #     Workflow File:    publish-nuget.yml
 #     Environment:      (blank)
 #   GitHub -> Settings -> Secrets and variables -> Actions -> Variables

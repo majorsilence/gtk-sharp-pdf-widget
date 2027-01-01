@@ -1,12 +1,12 @@
 name: Build and release
 
-# Pull requests and main: build and pack, to verify nothing is broken.
+# Pull requests, main and 2.x: build and pack, to verify nothing is broken.
 # Tag push (v2.1.0): the same, then a DRAFT GitHub release holding the packages.
 # Publishing that draft triggers publish-nuget.yml. This workflow has no nuget.org credentials.
 
 on:
   push:
-    branches: [main]
+    branches: [main, 2.x]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
