@@ -49,7 +49,7 @@ await pdfWidget.LoadPdfAsync("https://www.gnu.org/licenses/quick-guide-gplv3.pdf
 `Majorsilence.PdfWidget.FormsPdf` is the same viewer as a [Majorsilence.Forms](https://github.com/majorsilence/Majorsilence.Forms) control.
 It offers open, save, print, zoom, page navigation and drag to copy text.
 
-![The Majorsilence.Forms PDF widget showing a sample document](https://raw.githubusercontent.com/majorsilence/gtk-sharp-pdf-widget/master/docs/images/forms-pdfwidget.png)
+![The Majorsilence.Forms PDF widget showing a sample document](https://raw.githubusercontent.com/majorsilence/gtk-sharp-pdf-widget/main/docs/images/forms-pdfwidget.png)
 
 ```cs
 var pdfWidget = new Majorsilence.PdfWidget.FormsPdf.PdfWidget { Dock = DockStyle.Fill };
@@ -152,7 +152,7 @@ This project references the following NuGet packages:
 
 ## Releasing
 
-1. Set `<Version>` in `Directory.Build.props` and merge to master.
+1. Set `<Version>` in `Directory.Build.props` and merge to main.
 2. Tag that commit and push the tag: `git tag v2.1.1 && git push origin v2.1.1`.
 3. The Release workflow builds, packs and creates a draft GitHub release.
 4. Publish the draft. That pushes the packages to nuget.org with trusted publishing.
