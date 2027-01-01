@@ -78,6 +78,18 @@ var pdfWidget = new Majorsilence.PdfWidget.GtkPdf.PdfWidget { Backend = PdfBacke
 
 To try it, add `--pdfjs` when running the PdfWidget.Forms sample.
 
+### Selecting text and images
+
+With `PdfBackend.PdfJs`, every widget can select text and images:
+
+- Drag to select along the text, also from one page to another. The text is copied when the button is released.
+- Double-click for a word and triple-click for a line. Shift and click extends the selection.
+- Click an image to select it. Copy it with Ctrl+C, or save it from the right-click menu.
+- Ctrl+A selects the text of every page.
+
+The widgets have `SelectedText`, `GetSelectedImage()`, `SelectAll()` and `CopySelection()` (`CopySelectionAsync()` in Avalonia) for doing this in code.
+Pdfium copies the text in a rectangle, as before, in the GTK and Majorsilence.Forms widgets.
+
 ### Majorsilence.PdfJs
 
 The library can also be used without a widget:
@@ -87,6 +99,7 @@ using var document = Majorsilence.PdfJs.PdfDocument.Load("file.pdf", password: n
 var page = document.GetPage(0);
 var bitmap = page.Render(scale: 2); // BGRA pixels
 string text = page.GetText();
+var layout = page.GetLayout(); // where the text and images are
 ```
 
 It does not include pdf.js's interactive parts, such as form filling, scripting and annotation editing. It also differs in these ways:

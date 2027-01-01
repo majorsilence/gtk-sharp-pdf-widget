@@ -7,6 +7,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Platform.Storage;
@@ -17,6 +19,12 @@ namespace Majorsilence.PdfWidget.AvaloniaPdf
     public partial class PdfWidget : UserControl, IDisposable
     {
         private PdfSource? pdf;
+
+        // Selects along the text, and images. Pdfium does not support it.
+        private PdfSelection? selection;
+        private readonly MenuItem copyItem = new() { Header = "Copy" };
+        private readonly MenuItem saveImageItem = new() { Header = "Save image as..." };
+        private readonly MenuFlyout pageMenu = new();
         private int pageCount = 0;
         private int currentPage = 0; // zero-based
         private double zoom = 1.0; // 1.0 == 100%
@@ -38,6 +46,15 @@ namespace Majorsilence.PdfWidget.AvaloniaPdf
             ZoomOutButton.Click += ZoomOutButton_Click;
             PreviousButton.Click += PreviousButton_Click;
             NextButton.Click += NextButton_Click;
+
+            var selectAllItem = new MenuItem { Header = "Select all text" };
+            copyItem.Click += async (_, _) => await CopySelectionAsync();
+            saveImageItem.Click += async (_, _) => await SaveImageAsync();
+            selectAllItem.Click += (_, _) => SelectAll();
+            pageMenu.Items.Add(copyItem);
+            pageMenu.Items.Add(saveImageItem);
+            pageMenu.Items.Add(selectAllItem);
+            Scroller.KeyDown += Scroller_KeyDown;
 
             // initialize UI
             PageInfo.Text = string.Empty;
@@ -78,6 +95,7 @@ namespace Majorsilence.PdfWidget.AvaloniaPdf
             }
 
             pdf = PdfSource.Load(path, Backend == PdfBackend.PdfJs);
+            selection = pdf.HasLayout ? new PdfSelection(pdf) : null;
             pageCount = pdf.Pages;
             currentPage = 0;
             UpdatePageInfo();
@@ -85,7 +103,18 @@ namespace Majorsilence.PdfWidget.AvaloniaPdf
             // populate placeholders for pages
             for (int i = 0; i < pageCount; i++)
             {
-                var img = new Image();
+                var img = new PageImage(i)
+                {
+                    PageWidth = pdf.GetPageSize(i).Width,
+                    GetHighlights = page => selection?.GetHighlights(page) ?? []
+                };
+                if (selection != null)
+                {
+                    img.PointerPressed += Page_PointerPressed;
+                    img.PointerMoved += Page_PointerMoved;
+                    img.PointerReleased += Page_PointerReleased;
+                }
+
                 img.Width = 100; // placeholder until rendered
                 img.Height = 100;
                 img.Tag = i;
@@ -114,7 +143,7 @@ namespace Majorsilence.PdfWidget.AvaloniaPdf
                                 {
                                     if (i < PagesPanel.Children.Count)
                                     {
-                                        var img = PagesPanel.Children[i] as Image;
+                                        var img = PagesPanel.Children[i] as PageImage;
                                         if (img != null)
                                         {
                                             img.Source = bmp;
@@ -144,6 +173,7 @@ namespace Majorsilence.PdfWidget.AvaloniaPdf
         {
             PagesPanel.Children.Clear();
             bitmapCache.Clear();
+            selection = null;
             pdf = null;
             pageCount = 0;
             currentPage = 0;
@@ -198,6 +228,147 @@ namespace Majorsilence.PdfWidget.AvaloniaPdf
             }, ct).ConfigureAwait(false);
         }
 
+        /// <summary>The selected text, or an empty string. Only <see cref="PdfBackend.PdfJs"/> supports selecting.</summary>
+        public string SelectedText => selection?.GetText() ?? string.Empty;
+
+        /// <summary>Gets a copy of the selected image, or null. Only <see cref="PdfBackend.PdfJs"/> supports selecting.</summary>
+        public Bitmap? GetSelectedImage()
+        {
+            if (selection?.Image?.GetBitmap() is not { } image) return null;
+            var bitmap = new WriteableBitmap(new PixelSize(image.Width, image.Height), new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Unpremul);
+            using var frame = bitmap.Lock();
+            for (int y = 0; y < image.Height; y++)
+                Marshal.Copy(image.Pixels, y * image.Stride, frame.Address + y * frame.RowBytes, image.Stride);
+            return bitmap;
+        }
+
+        /// <summary>Selects the text of every page. This needs <see cref="PdfBackend.PdfJs"/>.</summary>
+        public void SelectAll()
+        {
+            selection?.SelectAll();
+            InvalidatePages();
+        }
+
+        /// <summary>Copies the selected text or image to the clipboard.</summary>
+        public async Task CopySelectionAsync()
+        {
+            if (TopLevel.GetTopLevel(this)?.Clipboard is not { } clipboard) return;
+            try
+            {
+                if (GetSelectedImage() is { } image) await clipboard.SetBitmapAsync(image);
+                else if (SelectedText is { Length: > 0 } text) await clipboard.SetTextAsync(text);
+            }
+            catch (Exception ex)
+            {
+                PageInfo.Text = "Copy error: " + ex.Message;
+            }
+        }
+
+        private async Task SaveImageAsync()
+        {
+            if (TopLevel.GetTopLevel(this) is not { } topLevel) return;
+            try
+            {
+                using var image = GetSelectedImage();
+                if (image == null) return;
+                var file = await topLevel.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+                {
+                    Title = "Save Image As",
+                    DefaultExtension = "png",
+                    FileTypeChoices = new[] { FilePickerFileTypes.ImagePng }
+                });
+                if (file == null) return;
+                await using var stream = await file.OpenWriteAsync();
+                image.Save(stream);
+            }
+            catch (Exception ex)
+            {
+                PageInfo.Text = "Save error: " + ex.Message;
+            }
+        }
+
+        private void InvalidatePages()
+        {
+            foreach (var page in PagesPanel.Children) page.InvalidateVisual();
+        }
+
+        // Finds the page under the pointer, which stays with the page it was pressed on, and the point on it.
+        private (int Page, double X, double Y)? GetPagePoint(PointerEventArgs e)
+        {
+            var point = e.GetPosition(PagesPanel);
+            PageImage? found = null;
+            foreach (var child in PagesPanel.Children)
+            {
+                if (child is not PageImage page) continue;
+                found = page;
+                if (point.Y < page.Bounds.Bottom + PagesPanel.Spacing / 2) break;
+            }
+
+            if (found == null) return null;
+            return (found.Page, (point.X - found.Bounds.X) / found.PixelsPerPoint, (point.Y - found.Bounds.Y) / found.PixelsPerPoint);
+        }
+
+        private void Page_PointerPressed(object? sender, PointerPressedEventArgs e)
+        {
+            if (selection == null || sender is not PageImage image || GetPagePoint(e) is not var (page, x, y)) return;
+            Scroller.Focus();
+            var buttons = e.GetCurrentPoint(image).Properties;
+            if (buttons.IsRightButtonPressed)
+            {
+                selection.SelectForMenu(page, x, y);
+                copyItem.Header = selection.Image == null ? "Copy" : "Copy image";
+                copyItem.IsEnabled = selection.Image != null || selection.HasText;
+                saveImageItem.IsEnabled = selection.Image != null;
+                pageMenu.ShowAt(image, true);
+            }
+            else if (buttons.IsLeftButtonPressed)
+            {
+                selection.Press(page, x, y, (e.ClickCount - 1) % 3 + 1, e.KeyModifiers.HasFlag(KeyModifiers.Shift));
+            }
+
+            InvalidatePages();
+            e.Handled = true;
+        }
+
+        private void Page_PointerMoved(object? sender, PointerEventArgs e)
+        {
+            if (selection == null || sender is not PageImage image || GetPagePoint(e) is not var (page, x, y)) return;
+            if (selection.IsSelecting)
+            {
+                selection.Drag(page, x, y);
+                InvalidatePages();
+            }
+            else
+            {
+                image.Cursor = selection.IsText(page, x, y) ? TextCursor : Cursor.Default;
+            }
+        }
+
+        private static readonly Cursor TextCursor = new(StandardCursorType.Ibeam);
+
+        private async void Page_PointerReleased(object? sender, PointerReleasedEventArgs e)
+        {
+            if (selection is not { IsSelecting: true } || e.InitialPressMouseButton != MouseButton.Left) return;
+            selection.Release();
+            InvalidatePages();
+            if (selection.HasText) await CopySelectionAsync();
+        }
+
+        private async void Scroller_KeyDown(object? sender, KeyEventArgs e)
+        {
+            if (selection == null || (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Meta)) == 0) return;
+            if (e.Key == Key.A)
+            {
+                e.Handled = true;
+                SelectAll();
+            }
+            else if (e.Key == Key.C)
+            {
+                e.Handled = true;
+                await CopySelectionAsync();
+            }
+        }
+
         private async void ZoomInButton_Click(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
         {
             zoom *= 1.25;
@@ -235,7 +406,7 @@ namespace Majorsilence.PdfWidget.AvaloniaPdf
                             {
                                 if (i < PagesPanel.Children.Count)
                                 {
-                                    var img = PagesPanel.Children[i] as Image;
+                                    var img = PagesPanel.Children[i] as PageImage;
                                     if (img != null)
                                     {
                                         img.Source = bmp;
@@ -287,6 +458,7 @@ namespace Majorsilence.PdfWidget.AvaloniaPdf
         {
             CancelRendering();
             bitmapCache.Clear();
+            selection = null;
             pdf = null;
         }
     }

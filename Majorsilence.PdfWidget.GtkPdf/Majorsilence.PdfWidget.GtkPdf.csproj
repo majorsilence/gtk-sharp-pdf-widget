@@ -22,7 +22,7 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<Compile Include="..\Shared\PdfSource.cs" Link="PdfSource.cs" />
+		<Compile Include="..\Shared\*.cs" LinkBase="Shared" />
 		<ProjectReference Include="..\Majorsilence.PdfJs\Majorsilence.PdfJs.csproj" />
 	</ItemGroup>
 </Project>

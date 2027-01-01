@@ -133,6 +133,67 @@ public class PdfDocumentTests
     }
 
     [Fact]
+    public void FindsWordsAndLines()
+    {
+        using var document = PdfDocument.Load(CreatePdf(Font, "", "BT /F1 12 Tf 10 70 Td (Hello wide world) Tj 0 -50 Td (Below) Tj ET"));
+        var layout = document.GetPage(0).GetLayout();
+        Assert.Equal(21, layout.Length);
+        // The baseline is 30 points from the top.
+        Assert.True(layout.IsText(20, 26));
+        Assert.False(layout.IsText(20, 50));
+        var (start, end) = layout.GetWord(50, 26);
+        Assert.Equal("wide", layout.GetText(start, end));
+        (start, end) = layout.GetLine(50, 26);
+        Assert.Equal("Hello wide world", layout.GetText(start, end));
+    }
+
+    [Fact]
+    public void FindsTheNearestPosition()
+    {
+        using var document = PdfDocument.Load(CreatePdf(Font, "", "BT /F1 12 Tf 10 70 Td (Hello) Tj 0 -14 Td (A longer line of text) Tj ET"));
+        var layout = document.GetPage(0).GetLayout();
+        Assert.Equal(0, layout.GetPosition(0, 0));
+        Assert.Equal(5, layout.GetPosition(90, 26));
+        Assert.Equal(layout.Length, layout.GetPosition(190, 90));
+        Assert.Equal(5, layout.GetPosition(0, 42));
+    }
+
+    [Fact]
+    public void HighlightsEachLineOnce()
+    {
+        using var document = PdfDocument.Load(CreatePdf(Font, "", "BT /F1 12 Tf 10 70 Td (Hello world) Tj 0 -50 Td (Below) Tj ET"));
+        var layout = document.GetPage(0).GetLayout();
+        var areas = layout.GetRectangles(6, 13);
+        Assert.Equal(2, areas.Count);
+        Assert.InRange(areas[0].X, 35, 45);
+        Assert.InRange(areas[0].Y, 18, 22);
+        Assert.InRange(areas[1].Y, 68, 72);
+        Assert.Equal("world\nBe", layout.GetText(6, 13));
+    }
+
+    [Theory]
+    // The matrix places a red pixel to the left of a blue one.
+    [InlineData("", "40 0 0 20 30 50", 30, 30, 40, 20, 2, 1, true)]
+    [InlineData("", "-40 0 0 20 70 50", 30, 30, 40, 20, 2, 1, false)]
+    [InlineData("", "0 40 -20 0 50 30", 30, 30, 20, 40, 1, 2, false)]
+    [InlineData("/Rotate 90", "40 0 0 20 30 50", 50, 30, 20, 40, 1, 2, true)]
+    public void FindsImages(string extra, string matrix, double x, double y, double w, double h, int width, int height, bool redFirst)
+    {
+        using var document = PdfDocument.Load(CreatePdf("", extra, $"q {matrix} cm BI /W 2 /H 1 /CS /RGB /BPC 8 /F /AHx ID FF00000000FF> EI Q"));
+        var page = document.GetPage(0);
+        var image = page.GetLayout().GetImage(x + 5, y + 5)!;
+        Assert.Null(page.GetLayout().GetImage(x - 5, y + 5));
+        Assert.Equal(new PdfRectangle(x, y, w, h), image.Bounds);
+        var bitmap = image.GetBitmap();
+        Assert.Equal((width, height), (bitmap.Width, bitmap.Height));
+        var (first, last) = (Pixel(bitmap, 0, 0), Pixel(bitmap, width - 1, height - 1));
+        Assert.Equal(redFirst ? (255, 0, 0) : (0, 0, 255), first);
+        Assert.Equal(redFirst ? (0, 0, 255) : (255, 0, 0), last);
+        // It looks the same on the page.
+        Assert.Equal(first, Pixel(page.Render(), (int)x + 3, (int)y + 3));
+    }
+
+    [Fact]
     public void SavesACopy()
     {
         var bytes = CreatePdf("", "", "");

@@ -9,7 +9,7 @@ namespace Majorsilence.PdfWidget.FormsPdf;
 
 /// <summary>
 /// A PDF viewer control for Majorsilence.Forms: open, save, print, zoom, page navigation,
-/// and drag to copy text.
+/// and copying text and images.
 /// </summary>
 public class PdfWidget : UserControl
 {
@@ -41,6 +41,12 @@ public class PdfWidget : UserControl
     private readonly Control[] endButtons;
     private readonly Control[] rightGroup;
 
+    // Selects along the text, and images. Pdfium only has the rectangle below.
+    private PdfSelection? selection;
+    private readonly ContextMenuStrip pageMenu = new();
+    private readonly MenuItem copyItem, saveImageItem;
+    private (PictureBox? Box, Point Location, DateTime Time, int Count) lastClick;
+
     private PictureBox? selectionBox;
     private Point selectionStart;
     private Point selectionEnd;
@@ -49,7 +55,7 @@ public class PdfWidget : UserControl
     /// <summary>Creates an empty viewer. Use the Open button or <see cref="LoadPdf"/> to show a document.</summary>
     public PdfWidget()
     {
-        viewer = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(0, 0, PageSpacing, PageSpacing) };
+        viewer = new ViewerPanel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(0, 0, PageSpacing, PageSpacing) };
         viewer.BackColor = Palette.Canvas;
         viewer.Paint += OnViewerPaint;
         viewer.SizeChanged += (_, _) => ArrangePages();
@@ -91,6 +97,11 @@ public class PdfWidget : UserControl
         centerGroup = [first, previous, pageNumber, pageCountLabel, next, last];
         endButtons = [first, last];
         rightGroup = [zoomOut, zoomLabel, zoomIn];
+
+        copyItem = pageMenu.Items.Add("Copy", null, (_, _) => CopySelection());
+        saveImageItem = pageMenu.Items.Add("Save image as...", null, async (_, _) => await SaveImageWithDialogAsync());
+        pageMenu.Items.Add("Select all text", null, (_, _) => SelectAll());
+        viewer.KeyDown += OnViewerKeyDown;
 
         scrollWatcher.Tick += (_, _) => OnScrolled();
         scrollWatcher.Start();
@@ -156,6 +167,38 @@ public class PdfWidget : UserControl
         if (!pdf.Save(fileName)) throw new IOException($"Could not save the PDF to {fileName}.");
     }
 
+    /// <summary>The selected text, or an empty string. Only <see cref="PdfBackend.PdfJs"/> keeps a selection.</summary>
+    public string SelectedText => selection?.GetText() ?? string.Empty;
+
+    /// <summary>Gets a copy of the selected image, or null. Only <see cref="PdfBackend.PdfJs"/> can select images.</summary>
+    public Bitmap? GetSelectedImage()
+    {
+        if (selection?.Image?.GetBitmap() is not { } image) return null;
+        return CreateBitmap(image.Pixels, image.Width, image.Height);
+    }
+
+    /// <summary>Selects the text of every page. This needs <see cref="PdfBackend.PdfJs"/>.</summary>
+    public void SelectAll()
+    {
+        selection?.SelectAll();
+        InvalidatePages();
+    }
+
+    /// <summary>Copies the selected text or image to the clipboard.</summary>
+    public void CopySelection()
+    {
+        if (selection is null) return;
+        try
+        {
+            if (GetSelectedImage() is { } image) Clipboard.SetImage(image);
+            else if (SelectedText is { Length: > 0 } text) Clipboard.SetText(text);
+        }
+        catch (Exception ex)
+        {
+            ShowError("Error copying.", ex);
+        }
+    }
+
     /// <summary>Makes the pages larger.</summary>
     public void ZoomIn() => SetZoom(Zoom + 0.25f);
 
@@ -205,6 +248,12 @@ public class PdfWidget : UserControl
         };
 
         return document;
+    }
+
+    // An ordinary panel cannot have the focus, which it needs for the copy and select all keys.
+    private sealed class ViewerPanel : Panel
+    {
+        public ViewerPanel() => SetStyle(ControlStyles.Selectable, true);
     }
 
     private ToolbarButton AddButton(ToolbarIcon icon, string description, Action action, bool needsDocument = true)
@@ -335,6 +384,21 @@ public class PdfWidget : UserControl
         }
     }
 
+    private async Task SaveImageWithDialogAsync()
+    {
+        using var dialog = new SaveFileDialog { Title = "Save Image As", Filter = "PNG images|*.png", DefaultExt = "png" };
+        try
+        {
+            using var image = GetSelectedImage();
+            if (image is null || await dialog.ShowDialogAsync(FindForm()!) != DialogResult.OK) return;
+            image.Save(dialog.FileName, ImageFormat.Png);
+        }
+        catch (Exception ex)
+        {
+            ShowError("Error saving the image.", ex);
+        }
+    }
+
     private static void ShowError(string message, Exception ex) =>
         MessageBox.Show(message + Environment.NewLine + ex.Message);
 
@@ -342,6 +406,7 @@ public class PdfWidget : UserControl
     {
         var previous = pdf;
         pdf = document;
+        selection = document.HasLayout ? new PdfSelection(document) : null;
         RenderPages();
         previous?.Dispose();
 
@@ -416,6 +481,11 @@ public class PdfWidget : UserControl
         int height = Math.Max(1, (int)(size.Height * scale));
         var pixels = document.Render(index, scale, width, height);
 
+        return CreateBitmap(pixels, width, height);
+    }
+
+    private static Bitmap CreateBitmap(byte[] pixels, int width, int height)
+    {
         // Format32bppArgb is BGRA in memory, as the pixels are.
         var bitmap = new Bitmap(width, height, PixelFormat.Format32bppArgb);
         var data = bitmap.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
@@ -448,8 +518,84 @@ public class PdfWidget : UserControl
         SetCurrentPage(index);
     }
 
+    // Finds a page and a point on it from a point on one of the boxes, which gets the mouse even outside itself while it is held.
+    private (int Page, double X, double Y) GetPagePoint(PictureBox box, Point point)
+    {
+        int y = box.Top + point.Y;
+        int index = pageBoxes.FindIndex(b => y < b.Bottom + PageSpacing / 2);
+        if (index < 0) index = pageBoxes.Count - 1;
+        var page = pageBoxes[index];
+        return (index, (box.Left + point.X - page.Left) / (double)Zoom, (y - page.Top) / (double)Zoom);
+    }
+
+    private void InvalidatePages()
+    {
+        foreach (var box in pageBoxes) box.Invalidate();
+    }
+
+    private void OnViewerKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (selection is null || !e.Control || e.KeyCode is not (Keys.C or Keys.A)) return;
+        if (e.KeyCode == Keys.C) CopySelection();
+        else SelectAll();
+        e.Handled = e.SuppressKeyPress = true;
+    }
+
+    private void OnSelectionMouseDown(PictureBox box, MouseEventArgs e)
+    {
+        var (page, x, y) = GetPagePoint(box, e.Location);
+        viewer.Focus();
+        if (e.Button == MouseButtons.Right)
+        {
+            selection!.SelectForMenu(page, x, y);
+            InvalidatePages();
+            copyItem.Text = selection.Image is null ? "Copy" : "Copy image";
+            copyItem.Enabled = selection.Image is not null || selection.HasText;
+            saveImageItem.Enabled = selection.Image is not null;
+            pageMenu.Show(box, e.Location);
+            return;
+        }
+
+        if (e.Button != MouseButtons.Left) return;
+
+        // Counted here because there is no event for a third click.
+        bool again = lastClick.Box == box && DateTime.UtcNow - lastClick.Time < TimeSpan.FromMilliseconds(SystemInformation.DoubleClickTime) &&
+            Math.Abs(lastClick.Location.X - e.X) < 4 && Math.Abs(lastClick.Location.Y - e.Y) < 4;
+        lastClick = (box, e.Location, DateTime.UtcNow, again ? lastClick.Count % 3 + 1 : 1);
+        selection!.Press(page, x, y, lastClick.Count, ModifierKeys.HasFlag(Keys.Shift));
+        InvalidatePages();
+    }
+
+    private void OnSelectionMouseMove(PictureBox box, MouseEventArgs e)
+    {
+        var (page, x, y) = GetPagePoint(box, e.Location);
+        if (selection!.IsSelecting)
+        {
+            selection.Drag(page, x, y);
+            InvalidatePages();
+        }
+        else
+        {
+            box.Cursor = selection.IsText(page, x, y) ? Cursors.IBeam : Cursors.Default;
+        }
+    }
+
+    private void OnSelectionMouseUp(MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Left || !selection!.IsSelecting) return;
+        selection.Release();
+        InvalidatePages();
+        if (selection.HasText) CopySelection();
+    }
+
     private void OnPageMouseDown(object? sender, MouseEventArgs e)
     {
+        if (selection is not null)
+        {
+            if (sender is PictureBox page) OnSelectionMouseDown(page, e);
+            return;
+        }
+
         if (e.Button != MouseButtons.Left || sender is not PictureBox box) return;
 
         selectionBox?.Invalidate();
@@ -460,6 +606,12 @@ public class PdfWidget : UserControl
 
     private void OnPageMouseMove(object? sender, MouseEventArgs e)
     {
+        if (selection is not null)
+        {
+            if (sender is PictureBox page) OnSelectionMouseMove(page, e);
+            return;
+        }
+
         if (!selecting || sender != selectionBox) return;
 
         selectionEnd = e.Location;
@@ -468,6 +620,12 @@ public class PdfWidget : UserControl
 
     private void OnPageMouseUp(object? sender, MouseEventArgs e)
     {
+        if (selection is not null)
+        {
+            OnSelectionMouseUp(e);
+            return;
+        }
+
         if (!selecting || sender != selectionBox || e.Button != MouseButtons.Left) return;
 
         selecting = false;
@@ -480,9 +638,17 @@ public class PdfWidget : UserControl
 
     private void OnPagePaint(object? sender, PaintEventArgs e)
     {
+        using var brush = new SolidBrush(Palette.Selection);
+        if (selection is not null)
+        {
+            if (sender is not PictureBox { Tag: int page }) return;
+            foreach (var area in selection.GetHighlights(page))
+                e.Graphics.FillRectangle(brush, (float)area.X * Zoom, (float)area.Y * Zoom, (float)area.Width * Zoom, (float)area.Height * Zoom);
+            return;
+        }
+
         if (sender != selectionBox) return;
 
-        using var brush = new SolidBrush(Palette.Selection);
         e.Graphics.FillRectangle(brush, Selection);
     }
 
@@ -527,6 +693,8 @@ public class PdfWidget : UserControl
         {
             scrollWatcher.Dispose();
             toolTip.Dispose();
+            pageMenu.Dispose();
+            selection = null;
             ClearPages();
             pdf?.Dispose();
             pdf = null;

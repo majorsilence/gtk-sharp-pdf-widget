@@ -10,6 +10,7 @@
 		<Description>
 			A managed C# PDF parser and renderer, ported from Mozilla's pdf.js. It reads the format itself and draws with SkiaSharp.
 		</Description>
+		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<PackageTags>pdf parser renderer pdf.js managed</PackageTags>
 		<!-- A derivative of pdf.js, so it keeps that project's license rather than this repository's. -->

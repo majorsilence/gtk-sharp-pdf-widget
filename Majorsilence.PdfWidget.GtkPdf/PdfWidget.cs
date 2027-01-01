@@ -8,6 +8,10 @@ namespace Majorsilence.PdfWidget.GtkPdf
     {
         private PdfSource pdf;
 
+        // Selects along the text, and images. Pdfium only has a rectangle.
+        private PdfSelection selection;
+        private readonly System.Collections.Generic.List<Gtk.EventBox> pageBoxes = new();
+
         private int pageIndex = 0;
         private int pageHeight = 0;
         private float scale = 1f;
@@ -158,6 +162,7 @@ namespace Majorsilence.PdfWidget.GtkPdf
             }
             this.Hide();
             scrolledwindow1.Vadjustment.ValueChanged += HandleScrollChanged;
+            scrolledwindow1.KeyPressEvent += OnViewerKeyPress;
         }
 
         private void OnOpenButtonClicked(object sender, System.EventArgs e)
@@ -202,8 +207,11 @@ namespace Majorsilence.PdfWidget.GtkPdf
             int width = (int)(size.Width * scale);
             pageHeight = (int)(size.Height * scale);
 
-            byte[] bitmapData = pdf.Render(index, scale, width, pageHeight);
+            return CreatePixbuf(pdf.Render(index, scale, width, pageHeight), width, pageHeight);
+        }
 
+        private static Gdk.Pixbuf CreatePixbuf(byte[] bitmapData, int width, int height)
+        {
             // A Pixbuf has red first, where the rendered pixels have blue.
             for (int i = 0; i < bitmapData.Length; i += 4)
             {
@@ -211,7 +219,7 @@ namespace Majorsilence.PdfWidget.GtkPdf
             }
 
             // Create a Pixbuf from the raw pixel data
-            var pixbuf = new Gdk.Pixbuf(Gdk.Colorspace.Rgb, true, 8, width, pageHeight);
+            var pixbuf = new Gdk.Pixbuf(Gdk.Colorspace.Rgb, true, 8, width, height);
 
             // Copy the rendered pixel buffer into the Pixbuf
             System.Runtime.InteropServices.Marshal.Copy(bitmapData, 0, pixbuf.Pixels, bitmapData.Length);
@@ -230,8 +238,22 @@ namespace Majorsilence.PdfWidget.GtkPdf
             // Add event box to capture mouse events
             Gtk.EventBox eventBox = new Gtk.EventBox();
             eventBox.Add(img);
-            eventBox.ButtonPressEvent += OnButtonPressEvent;
-            eventBox.ButtonReleaseEvent += OnButtonReleaseEvent;
+            if (selection != null)
+            {
+                eventBox.AddEvents((int)(Gdk.EventMask.PointerMotionMask | Gdk.EventMask.ButtonPressMask | Gdk.EventMask.ButtonReleaseMask));
+                eventBox.ButtonPressEvent += OnSelectionPress;
+                eventBox.MotionNotifyEvent += OnSelectionMove;
+                eventBox.ButtonReleaseEvent += OnSelectionRelease;
+                int page = this.pageIndex;
+                img.Drawn += (_, args) => DrawSelection(args.Cr, img, page);
+            }
+            else
+            {
+                eventBox.ButtonPressEvent += OnButtonPressEvent;
+                eventBox.ButtonReleaseEvent += OnButtonReleaseEvent;
+            }
+
+            pageBoxes.Add(eventBox);
 
             vboxImages.Add(eventBox);
         }
@@ -239,6 +261,166 @@ namespace Majorsilence.PdfWidget.GtkPdf
         private Gdk.Point selectionStart;
         private Gdk.Point selectionEnd;
         private bool isSelecting = false;
+
+        /// <summary>The selected text, or an empty string. Only <see cref="PdfBackend.PdfJs"/> keeps a selection.</summary>
+        public string SelectedText => selection?.GetText() ?? string.Empty;
+
+        /// <summary>Gets a copy of the selected image, or null. Only <see cref="PdfBackend.PdfJs"/> can select images.</summary>
+        public Gdk.Pixbuf GetSelectedImage()
+        {
+            var image = selection?.Image?.GetBitmap();
+            return image == null ? null : CreatePixbuf(image.Pixels, image.Width, image.Height);
+        }
+
+        /// <summary>Selects the text of every page. This needs <see cref="PdfBackend.PdfJs"/>.</summary>
+        public void SelectAll()
+        {
+            selection?.SelectAll();
+            vboxImages.QueueDraw();
+        }
+
+        /// <summary>Copies the selected text or image to the clipboard.</summary>
+        public void CopySelection()
+        {
+            try
+            {
+                Gtk.Clipboard clipboard = Gtk.Clipboard.Get(Gdk.Atom.Intern("CLIPBOARD", false));
+                if (GetSelectedImage() is { } image) clipboard.Image = image;
+                else if (SelectedText is { Length: > 0 } text) clipboard.Text = text;
+            }
+            catch (Exception ex)
+            {
+                ShowError("Error copying.", ex);
+            }
+        }
+
+        private void SaveSelectedImage()
+        {
+            using var dialog = new Gtk.FileChooserDialog("Save Image As", null, Gtk.FileChooserAction.Save,
+                "Cancel", Gtk.ResponseType.Cancel, "Save", Gtk.ResponseType.Accept);
+            dialog.DoOverwriteConfirmation = true;
+            dialog.CurrentName = "image.png";
+            bool accepted = dialog.Run() == (int)Gtk.ResponseType.Accept;
+            string fileName = dialog.Filename;
+            dialog.Destroy();
+            if (!accepted) return;
+            try
+            {
+                GetSelectedImage()?.Save(fileName, "png");
+            }
+            catch (Exception ex)
+            {
+                ShowError("Error saving the image.", ex);
+            }
+        }
+
+        private static void ShowError(string message, Exception ex)
+        {
+            using var dialog = new Gtk.MessageDialog(null, Gtk.DialogFlags.Modal, Gtk.MessageType.Info, Gtk.ButtonsType.Ok, false,
+                "{0}", message + System.Environment.NewLine + ex.Message);
+            dialog.Run();
+            dialog.Destroy();
+        }
+
+        // Finds a page and a point on it from a point on one of the boxes, which gets the mouse even outside itself while it is held.
+        private (int Page, double X, double Y) GetPagePoint(Gtk.EventBox box, double x, double y)
+        {
+            x += box.Allocation.X;
+            y += box.Allocation.Y;
+            int index = pageBoxes.FindIndex(b => y < b.Allocation.Bottom + vboxImages.Spacing / 2);
+            if (index < 0) index = pageBoxes.Count - 1;
+            var area = pageBoxes[index].Allocation;
+            // The picture is in the middle of its box.
+            var pixbuf = ((Gtk.Image)pageBoxes[index].Child).Pixbuf;
+            return (index, (x - area.X - (area.Width - pixbuf.Width) / 2) / scale, (y - area.Y - (area.Height - pixbuf.Height) / 2) / scale);
+        }
+
+        private void OnSelectionPress(object sender, Gtk.ButtonPressEventArgs args)
+        {
+            var (page, x, y) = GetPagePoint((Gtk.EventBox)sender, args.Event.X, args.Event.Y);
+            scrolledwindow1.GrabFocus();
+            if (args.Event.Button == 3)
+            {
+                selection.SelectForMenu(page, x, y);
+                ShowPageMenu(args.Event);
+            }
+            else if (args.Event.Button == 1)
+            {
+                // GTK also sends an ordinary press before each of these.
+                int clicks = args.Event.Type switch { Gdk.EventType.TwoButtonPress => 2, Gdk.EventType.ThreeButtonPress => 3, _ => 1 };
+                selection.Press(page, x, y, clicks, args.Event.State.HasFlag(Gdk.ModifierType.ShiftMask));
+            }
+
+            vboxImages.QueueDraw();
+            args.RetVal = true;
+        }
+
+        private void ShowPageMenu(Gdk.Event trigger)
+        {
+            var menu = new Gtk.Menu();
+            void Add(string text, bool enabled, System.Action action)
+            {
+                var item = new Gtk.MenuItem(text) { Sensitive = enabled };
+                item.Activated += (_, _) => action();
+                menu.Append(item);
+            }
+
+            Add(selection.Image == null ? "Copy" : "Copy image", selection.Image != null || selection.HasText, CopySelection);
+            Add("Save image as...", selection.Image != null, SaveSelectedImage);
+            Add("Select all text", true, SelectAll);
+            menu.AttachToWidget(scrolledwindow1, null);
+            menu.ShowAll();
+            menu.PopupAtPointer(trigger);
+        }
+
+        private void OnSelectionMove(object sender, Gtk.MotionNotifyEventArgs args)
+        {
+            var box = (Gtk.EventBox)sender;
+            var (page, x, y) = GetPagePoint(box, args.Event.X, args.Event.Y);
+            if (selection.IsSelecting)
+            {
+                selection.Drag(page, x, y);
+                vboxImages.QueueDraw();
+            }
+            else
+            {
+                box.Window.Cursor = selection.IsText(page, x, y) ? new Gdk.Cursor(box.Display, Gdk.CursorType.Xterm) : null;
+            }
+        }
+
+        private void OnSelectionRelease(object sender, Gtk.ButtonReleaseEventArgs args)
+        {
+            if (args.Event.Button != 1 || !selection.IsSelecting) return;
+            selection.Release();
+            vboxImages.QueueDraw();
+            if (selection.HasText) CopySelection();
+        }
+
+        private void DrawSelection(Cairo.Context cr, Gtk.Image image, int page)
+        {
+            if (selection == null) return;
+            cr.Save();
+            cr.Translate((image.AllocatedWidth - image.Pixbuf.Width) / 2, (image.AllocatedHeight - image.Pixbuf.Height) / 2);
+            cr.Scale(scale, scale);
+            cr.SetSourceRGBA(0.145, 0.388, 0.922, 0.275);
+            foreach (var area in selection.GetHighlights(page))
+            {
+                cr.Rectangle(area.X, area.Y, area.Width, area.Height);
+                cr.Fill();
+            }
+
+            cr.Restore();
+        }
+
+        [GLib.ConnectBefore]
+        private void OnViewerKeyPress(object sender, Gtk.KeyPressEventArgs args)
+        {
+            if (selection == null || !args.Event.State.HasFlag(Gdk.ModifierType.ControlMask)) return;
+            if (args.Event.Key is Gdk.Key.c or Gdk.Key.C) CopySelection();
+            else if (args.Event.Key is Gdk.Key.a or Gdk.Key.A) SelectAll();
+            else return;
+            args.RetVal = true;
+        }
 
         private void OnButtonPressEvent(object sender, Gtk.ButtonPressEventArgs args)
         {
@@ -301,6 +483,8 @@ namespace Majorsilence.PdfWidget.GtkPdf
                 vboxImages.Remove(w);
             }
 
+            pageBoxes.Clear();
+
             for (this.pageIndex = 0; this.pageIndex < pdf.Pages; this.pageIndex++)
             {
 
@@ -325,6 +509,7 @@ namespace Majorsilence.PdfWidget.GtkPdf
                 pdfFileName = DownloadPdfAsync(pdfFileName).GetAwaiter().GetResult();
             }
             pdf = PdfSource.Load(pdfFileName, Backend == PdfBackend.PdfJs);
+            selection = pdf.HasLayout ? new PdfSelection(pdf) : null;
 
             PageCountLabel.Text = @"/" + (pdf.Pages - 1).ToString();
             CurrentPage.Value = 0;
@@ -346,6 +531,7 @@ namespace Majorsilence.PdfWidget.GtkPdf
                 pdfFileName = await DownloadPdfAsync(pdfFileName);
             }
             pdf = PdfSource.Load(pdfFileName, Backend == PdfBackend.PdfJs);
+            selection = pdf.HasLayout ? new PdfSelection(pdf) : null;
 
 
             PageCountLabel.Text = @"/" + (pdf.Pages - 1).ToString();

@@ -15,7 +15,7 @@
             <TextBlock Name="PageInfo" VerticalAlignment="Center"/>
         </StackPanel>
 
-        <ScrollViewer Name="Scroller" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
+        <ScrollViewer Name="Scroller" Focusable="True" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
             <StackPanel Name="PagesPanel" Orientation="Vertical" Spacing="6"/>
         </ScrollViewer>
     </DockPanel>

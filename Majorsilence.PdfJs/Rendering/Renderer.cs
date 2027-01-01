@@ -79,6 +79,9 @@ internal sealed partial class Renderer : IDisposable
         foreach (var tile in tiles.Values) tile?.Dispose();
     }
 
+    /// <summary>Where to note the images, when reading the text.</summary>
+    public List<PlacedImage>? Images { get; init; }
+
     /// <summary>Whether an exception came from bad content, which is skipped, rather than from a bug or a lack of memory.</summary>
     public static bool IsContentError(Exception ex) =>
         XRef.IsRecoverable(ex) || ex is IndexOutOfRangeException or ArgumentException or OverflowException or NotSupportedException
@@ -410,7 +413,7 @@ internal sealed partial class Renderer : IDisposable
                     DrawXObject(xobject, resources);
                 break;
             case "EI":
-                if (!Skips && operands is [.., BaseStream inline]) DrawImage(inline, resources, false);
+                if (operands is [.., BaseStream inline]) ShowImage(inline, resources, false);
                 break;
 
             // Marked content
@@ -837,7 +840,7 @@ internal sealed partial class Renderer : IDisposable
         switch (dict.GetName("Subtype"))
         {
             case "Image":
-                if (!Skips) DrawImage(stream, resources, true);
+                ShowImage(stream, resources, true);
                 break;
             case "Form" or null:
                 DrawForm(stream, resources, false);
@@ -896,6 +899,23 @@ internal sealed partial class Renderer : IDisposable
             opaque = wasOpaque;
             Restore(floor);
         }
+    }
+
+    private void ShowImage(BaseStream stream, Dict resources, bool cache)
+    {
+        if (!Skips)
+        {
+            DrawImage(stream, resources, cache);
+            return;
+        }
+
+        if (hidden > 0 || Images is null) return;
+        var bounds = canvas.TotalMatrix.MapRect(new SKRect(0, 0, 1, 1));
+        var clip = canvas.DeviceClipBounds;
+        if (!bounds.IntersectsWith(clip)) return;
+        bounds.Intersect(clip);
+        Images.Add(new PlacedImage(stream, resources, canvas.TotalMatrix, bounds, stream.Dict!.Get("IM", "ImageMask") is true,
+            state.Fill.Space is PatternSpace ? SKColors.Black : state.Fill.Color));
     }
 
     private void DrawImage(BaseStream stream, Dict resources, bool cache)

@@ -26,6 +26,12 @@ internal abstract class PdfSource : IDisposable
     /// <summary>Gets the text in an area, in points from the bottom left of the page.</summary>
     public abstract string GetText(int index, float x, float y, float width, float height);
 
+    /// <summary>Gets where the text and images are, or null if only <see cref="GetText"/> is supported.</summary>
+    public virtual PdfJs.PdfPageLayout? GetLayout(int index) => null;
+
+    /// <summary>Whether <see cref="GetLayout"/> is supported.</summary>
+    public virtual bool HasLayout => false;
+
     /// <summary>Writes a copy of the document. Returns false if that fails.</summary>
     public abstract bool Save(string fileName);
 
@@ -89,6 +95,9 @@ internal abstract class PdfSource : IDisposable
 
         public override string GetText(int index, float x, float y, float width, float height) =>
             document.GetPage(index).GetText(x, y, width, height);
+
+        public override bool HasLayout => true;
+        public override PdfJs.PdfPageLayout GetLayout(int index) => document.GetPage(index).GetLayout();
 
         public override bool Save(string fileName)
         {

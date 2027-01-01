@@ -13,6 +13,7 @@ public sealed class PdfPage
     private readonly Dict dict;
     private readonly SKRect box;
     private List<TextCharacter>? characters;
+    private PdfPageLayout? layout;
 
     internal PdfPage(PdfDocument document, Dict dict)
     {
@@ -89,6 +90,13 @@ public sealed class PdfPage
         return bitmap;
     }
 
+    /// <summary>Gets where the text and images are, for selecting them.</summary>
+    public PdfPageLayout GetLayout()
+    {
+        GetCharacters();
+        return layout!;
+    }
+
     private List<TextCharacter> GetCharacters()
     {
         lock (document.Lock)
@@ -96,8 +104,12 @@ public sealed class PdfPage
             if (characters is not null) return characters;
             ObjectDisposedException.ThrowIf(document.IsDisposed, document);
             var found = new List<TextCharacter>();
-            using var surface = Renderer.CreateSurface(1, 1);
-            using (var renderer = new Renderer(document.Context, surface.Canvas, 1, 1, found)) renderer.DrawPage(dict);
+            var images = new List<PlacedImage>();
+            int width = (int)Math.Clamp(Math.Ceiling(Width), 1, MaxDimension), height = (int)Math.Clamp(Math.Ceiling(Height), 1, MaxDimension);
+            using var canvas = new SKNoDrawCanvas(width, height);
+            canvas.SetMatrix(GetMatrix(1, 1));
+            using (var renderer = new Renderer(document.Context, canvas, width, height, found) { Images = images }) renderer.DrawPage(dict);
+            layout = new PdfPageLayout(document, found, images);
             return characters = found;
         }
     }
@@ -112,7 +124,7 @@ public sealed class PdfPage
     /// <param name="height">The height of the area.</param>
     public string GetText(double x, double y, double width, double height)
     {
-        var area = new SKRect((float)x, (float)y, (float)(x + width), (float)(y + height)).Standardized;
+        var area = GetMatrix(1, 1).MapRect(new SKRect((float)x, (float)y, (float)(x + width), (float)(y + height)).Standardized);
         return TextExtractor.Join(GetCharacters().Where(c => area.Contains(c.Bounds.MidX, c.Bounds.MidY)));
     }
 }
