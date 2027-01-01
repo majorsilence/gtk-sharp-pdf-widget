@@ -10,9 +10,9 @@
 		<Features>$(Features);runtime-async=on</Features>
 	</PropertyGroup>
 
-	<!-- The one place the version is set. A release tag (v2.1.1) must match it. -->
+	<!-- The one place the version is set. A release tag (v2.2.0) must match it. -->
 	<PropertyGroup>
-		<Version>2.1.1</Version>
+		<Version>2.2.0</Version>
 		<Deterministic>true</Deterministic>
 	</PropertyGroup>
 
