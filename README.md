@@ -1,23 +1,28 @@
-# GTK Sharp PDF Widget
+# Majorsilence.PdfWidget
 
-PDF viewer widgets for .NET, for GTK 3, [Majorsilence.Forms](https://github.com/majorsilence/Majorsilence.Forms) and Avalonia.
-Pages are drawn by Pdfium, or by a C# port of Mozilla's pdf.js.
+PDF viewer widgets for .NET, for [Majorsilence.Forms](https://github.com/majorsilence/Majorsilence.Forms), GTK 3 and Avalonia.
+Documents are read by a C# port of Mozilla's [pdf.js](https://github.com/mozilla/pdf.js) and drawn with SkiaSharp.
 
-![The Majorsilence.Forms PDF widget showing a sample document](https://raw.githubusercontent.com/majorsilence/gtk-sharp-pdf-widget/main/docs/images/forms-pdfwidget.png)
+**One control, many platforms.** The Majorsilence.Forms widget works with any Majorsilence.Forms backend, so the same viewer can be
+used with Avalonia, Uno, GTK 4, WPF, WinForms, WebAssembly and even a terminal. See [where it runs](#where-it-runs).
+
+Version 2 used Pdfium. It is on the [2.x branch](https://github.com/majorsilence/Majorsilence.PdfWidget/tree/2.x).
+
+![The Majorsilence.Forms PDF widget showing a sample document](https://raw.githubusercontent.com/majorsilence/Majorsilence.PdfWidget/main/docs/images/forms-pdfwidget.png)
 
 | Project | What it is | NuGet package |
 | --- | --- | --- |
 | `Majorsilence.PdfWidget.GtkPdf` | GTK 3 widget | [Majorsilence.PdfWidget.GtkPdf](https://www.nuget.org/packages/Majorsilence.PdfWidget.GtkPdf) |
-| `Majorsilence.PdfWidget.FormsPdf` | Majorsilence.Forms control | [Majorsilence.PdfWidget.FormsPdf](https://www.nuget.org/packages/Majorsilence.PdfWidget.FormsPdf) |
+| `Majorsilence.PdfWidget.FormsPdf` | Majorsilence.Forms control, for [many platforms](#where-it-runs) | [Majorsilence.PdfWidget.FormsPdf](https://www.nuget.org/packages/Majorsilence.PdfWidget.FormsPdf) |
 | `Majorsilence.PdfWidget.AvaloniaPdf` | Avalonia viewer application | None, run it from source |
-| `Majorsilence.PdfJs` | PDF library without a user interface | From the first release after 2.1.1 |
+| `Majorsilence.PdfJs` | PDF library without a user interface | Majorsilence.PdfJs, from version 27 |
 
 ## Features
 
 - Open PDF files from disk, zoom and move between pages.
 - Save and print, in the GTK and Majorsilence.Forms widgets.
 - Load from a file path or web address in code, in the GTK and Majorsilence.Forms widgets.
-- Copy text, and [select text and images](#selecting-text-and-images) with the pdf.js backend.
+- [Select and copy text and images](#selecting-text-and-images).
 - Targets .NET 8, .NET 10 and .NET 11.
 - The Majorsilence.Forms widget and Majorsilence.PdfJs are compatible with native AOT.
 
@@ -53,7 +58,7 @@ dotnet run --project PdfWidget -f net10.0
 dotnet add package Majorsilence.PdfWidget.FormsPdf
 ```
 
-The application also needs a Majorsilence.Forms backend, such as `Majorsilence.Forms.Avalonia`.
+The application also needs one of the Majorsilence.Forms backends [below](#where-it-runs), such as `Majorsilence.Forms.Avalonia`.
 
 ```cs
 var pdfWidget = new Majorsilence.PdfWidget.FormsPdf.PdfWidget { Dock = DockStyle.Fill };
@@ -61,11 +66,27 @@ form.Controls.Add(pdfWidget);
 await pdfWidget.LoadPdfAsync("https://www.gnu.org/licenses/quick-guide-gplv3.pdf");
 ```
 
-The `PdfWidget.Forms` project is a working example. Add `--pdfjs` to use the pdf.js backend:
+The `PdfWidget.Forms` project is a working example:
 
 ```bash
-dotnet run --project PdfWidget.Forms -f net10.0 -- path/or/url/to/file.pdf --pdfjs
+dotnet run --project PdfWidget.Forms -f net10.0 -- path/or/url/to/file.pdf
 ```
+
+#### Where it runs
+
+The widget only uses Majorsilence.Forms, and the application chooses the backend that shows it:
+
+| Backend package | Shows the widget with |
+| --- | --- |
+| `Majorsilence.Forms.Avalonia` | Avalonia, on Windows, macOS and Linux. Also WebAssembly, Android and iOS |
+| `Majorsilence.Forms.Uno` | Uno Platform, on the desktop, WebAssembly, Android and iOS |
+| `Majorsilence.Forms.Gtk4` | A GTK 4 window |
+| `Majorsilence.Forms.Terminal` | A terminal, with Kitty graphics, Sixel or Unicode blocks (experimental) |
+| `Majorsilence.Forms.Wpf` | WPF, on Windows |
+| `Majorsilence.Forms.WinForms` | Windows Forms, on Windows |
+
+The widget is mainly tested with the Avalonia backend on the desktop. Backends differ in how mature they are: see the
+[Majorsilence.Forms backends](https://forms.majorsilence.com/backends/) for their status, and for any that are newer than this list.
 
 ### Avalonia
 
@@ -75,27 +96,7 @@ The Avalonia viewer is an application rather than a package. Documents are opene
 dotnet run --project Majorsilence.PdfWidget.AvaloniaPdf -f net10.0
 ```
 
-## Backends
-
-Every widget has a `Backend` property that chooses the library for the next document it loads.
-This needs a version after 2.1.1.
-
-```cs
-using Majorsilence.PdfWidget.GtkPdf;
-
-var pdfWidget = new PdfWidget { Backend = PdfBackend.PdfJs };
-```
-
-| | `PdfBackend.Pdfium` (default) | `PdfBackend.PdfJs` |
-| --- | --- | --- |
-| Library | Pdfium, a native library | `Majorsilence.PdfJs`, a C# port of [pdf.js](https://github.com/mozilla/pdf.js) |
-| Drawing | Pdfium | SkiaSharp |
-| Selecting text | A rectangle, in the GTK and Majorsilence.Forms widgets | Along the text and across pages |
-| Selecting images | No | Yes |
-
-### Selecting text and images
-
-With `PdfBackend.PdfJs`, every widget can select text and images:
+## Selecting text and images
 
 | To | Do this |
 | --- | --- |
@@ -108,6 +109,12 @@ With `PdfBackend.PdfJs`, every widget can select text and images:
 | Select the text of every page | Ctrl+A |
 
 In code, use `SelectedText`, `GetSelectedImage()`, `SelectAll()` and `CopySelection()`, which is `CopySelectionAsync()` in Avalonia.
+
+## Upgrading from version 2
+
+- Pdfium and the DtronixPdf dependency are gone. The methods for loading, saving and printing are the same.
+- Dragging selects along the text instead of in a rectangle.
+- Some documents can look different. See the limits [below](#majorsilencepdfjs).
 
 ## Majorsilence.PdfJs
 
@@ -143,8 +150,8 @@ Other limits:
 Building needs the .NET 11 SDK, which builds the net8.0, net10.0 and net11.0 targets. The GTK widget also needs GTK 3.
 
 ```bash
-git clone https://github.com/majorsilence/gtk-sharp-pdf-widget.git
-cd gtk-sharp-pdf-widget
+git clone https://github.com/majorsilence/Majorsilence.PdfWidget.git
+cd Majorsilence.PdfWidget
 dotnet build PdfWidget.sln
 dotnet test Majorsilence.PdfJs.Tests -f net11.0
 ```
@@ -164,17 +171,16 @@ Contributions are welcome! Please open an issue or submit a pull request.
 
 | Part | License |
 | --- | --- |
-| The widgets, samples and everything else not listed below | Any license you want, or the MIT License. See [License](https://github.com/majorsilence/gtk-sharp-pdf-widget/blob/main/License) |
-| `Majorsilence.PdfJs` | [Apache License 2.0](https://github.com/majorsilence/gtk-sharp-pdf-widget/blob/main/Majorsilence.PdfJs/LICENSE-pdfjs.txt), because it is derived from pdf.js |
-| Fonts and character maps in `Majorsilence.PdfJs` | BSD 3-Clause and SIL Open Font License 1.1. See [NOTICE](https://github.com/majorsilence/gtk-sharp-pdf-widget/blob/main/Majorsilence.PdfJs/NOTICE.md) |
+| The widgets, samples and everything else not listed below | Any license you want, or the MIT License. See [License](https://github.com/majorsilence/Majorsilence.PdfWidget/blob/main/License) |
+| `Majorsilence.PdfJs` | [Apache License 2.0](https://github.com/majorsilence/Majorsilence.PdfWidget/blob/main/Majorsilence.PdfJs/LICENSE-pdfjs.txt), because it is derived from pdf.js |
+| Fonts and character maps in `Majorsilence.PdfJs` | BSD 3-Clause and SIL Open Font License 1.1. See [NOTICE](https://github.com/majorsilence/Majorsilence.PdfWidget/blob/main/Majorsilence.PdfJs/NOTICE.md) |
 
-The widget packages depend on `Majorsilence.PdfJs`, also when they use Pdfium. An application that is distributed with it has to include
+The widget packages depend on `Majorsilence.PdfJs`. An application that is distributed with it has to include
 its licenses and notice, which are in the `Majorsilence.PdfJs` package.
 
 ## Acknowledgements
 
 - [pdf.js](https://github.com/mozilla/pdf.js)
-- [DtronixPdf](https://www.nuget.org/packages/DtronixPdf/), for Pdfium
 - [SkiaSharp](https://www.nuget.org/packages/SkiaSharp)
 - [GtkSharp](https://www.nuget.org/packages/GtkSharp)
 - [Avalonia](https://www.nuget.org/packages/Avalonia)

@@ -8,14 +8,14 @@ using Majorsilence.PdfJs;
 namespace Majorsilence.PdfWidget;
 
 /// <summary>
-/// The selected text or image of a document read by Majorsilence.PdfJs. Points are in points from the top left of a page.
+/// The selected text or image of a document. Points are in points from the top left of a page.
 /// Each widget compiles its own copy of this file, and passes on what the mouse does.
 /// </summary>
-internal sealed class PdfSelection(PdfSource source)
+internal sealed class PdfSelection(PdfDocument document)
 {
     private readonly record struct TextRange(int Page, int Start, int End);
 
-    private readonly Dictionary<int, Task<PdfPageLayout?>> layouts = new();
+    private readonly Dictionary<int, Task<PdfPageLayout>> layouts = new();
     private TextRange anchor, focus;
     private int clicks;
     private (int Page, double X, double Y) pressed;
@@ -31,9 +31,14 @@ internal sealed class PdfSelection(PdfSource source)
     /// <summary>Whether any text is selected.</summary>
     public bool HasText => Image is null && (anchor != focus || anchor.Start != anchor.End);
 
-    private Task<PdfPageLayout?> Load(int page)
+    // There is only one thread in a browser, which cannot wait for another.
+    private Task<PdfPageLayout> Read(int page) => OperatingSystem.IsBrowser()
+        ? Task.FromResult(document.GetPage(page).GetLayout())
+        : Task.Run(() => document.GetPage(page).GetLayout());
+
+    private Task<PdfPageLayout> Load(int page)
     {
-        if (!layouts.TryGetValue(page, out var task)) layouts[page] = task = Task.Run(() => source.GetLayout(page));
+        if (!layouts.TryGetValue(page, out var task)) layouts[page] = task = Read(page);
         return task;
     }
 
@@ -121,7 +126,7 @@ internal sealed class PdfSelection(PdfSource source)
     {
         Clear();
         anchor = new TextRange(0, 0, 0);
-        int last = source.Pages - 1, length = GetLayout(last)?.Length ?? 0;
+        int last = document.PageCount - 1, length = GetLayout(last)?.Length ?? 0;
         focus = new TextRange(last, length, length);
     }
 

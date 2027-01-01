@@ -2,14 +2,12 @@
     <PropertyGroup>
         <OutputType>WinExe</OutputType>
         <Nullable>enable</Nullable>
-        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
         <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
         <ApplicationManifest>app.manifest</ApplicationManifest>
         <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     </PropertyGroup>
 
     <ItemGroup>
-        <PackageReference Include="DtronixPdf" Version="1.3.0" />
         <PackageReference Include="Avalonia" Version="12.2.2"/>
         <PackageReference Include="Avalonia.Desktop" Version="12.2.2"/>
         <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.2"/>

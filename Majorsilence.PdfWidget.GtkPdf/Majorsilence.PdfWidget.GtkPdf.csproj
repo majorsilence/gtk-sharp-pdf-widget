@@ -4,7 +4,6 @@
 		<IsPackable>true</IsPackable>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
-		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 		<Description>
 			GtkPdf is a widget for displaying PDF files in a Gtk# 3 application.
 		</Description>
@@ -18,7 +17,6 @@
 	
 	<ItemGroup>
 		<PackageReference Include="GtkSharp" Version="3.24.24.95" />
-		<PackageReference Include="DtronixPdf" Version="1.3.0" />
 	</ItemGroup>
 
 	<ItemGroup>

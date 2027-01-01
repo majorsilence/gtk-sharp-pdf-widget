@@ -13,14 +13,13 @@ using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using Majorsilence.PdfJs;
 
 namespace Majorsilence.PdfWidget.AvaloniaPdf
 {
     public partial class PdfWidget : UserControl, IDisposable
     {
-        private PdfSource? pdf;
-
-        // Selects along the text, and images. Pdfium does not support it.
+        private PdfDocument? pdf;
         private PdfSelection? selection;
         private readonly MenuItem copyItem = new() { Header = "Copy" };
         private readonly MenuItem saveImageItem = new() { Header = "Save image as..." };
@@ -33,9 +32,6 @@ namespace Majorsilence.PdfWidget.AvaloniaPdf
 
         // Simple in-memory cache: key = pageIndex + "@" + zoomKey
         private readonly ConcurrentDictionary<string, WriteableBitmap> bitmapCache = new();
-
-        /// <summary>The library to read PDF files with. A change applies to the next document that is loaded.</summary>
-        public PdfBackend Backend { get; set; }
 
         public PdfWidget()
         {
@@ -94,9 +90,9 @@ namespace Majorsilence.PdfWidget.AvaloniaPdf
                 path = tmp;
             }
 
-            pdf = PdfSource.Load(path, Backend == PdfBackend.PdfJs);
-            selection = pdf.HasLayout ? new PdfSelection(pdf) : null;
-            pageCount = pdf.Pages;
+            pdf = PdfDocument.Load(path);
+            selection = new PdfSelection(pdf);
+            pageCount = pdf.PageCount;
             currentPage = 0;
             UpdatePageInfo();
 
@@ -105,15 +101,12 @@ namespace Majorsilence.PdfWidget.AvaloniaPdf
             {
                 var img = new PageImage(i)
                 {
-                    PageWidth = pdf.GetPageSize(i).Width,
+                    PageWidth = pdf.GetPage(i).Width,
                     GetHighlights = page => selection?.GetHighlights(page) ?? []
                 };
-                if (selection != null)
-                {
-                    img.PointerPressed += Page_PointerPressed;
-                    img.PointerMoved += Page_PointerMoved;
-                    img.PointerReleased += Page_PointerReleased;
-                }
+                img.PointerPressed += Page_PointerPressed;
+                img.PointerMoved += Page_PointerMoved;
+                img.PointerReleased += Page_PointerReleased;
 
                 img.Width = 100; // placeholder until rendered
                 img.Height = 100;
@@ -202,23 +195,13 @@ namespace Majorsilence.PdfWidget.AvaloniaPdf
             {
                 ct.ThrowIfCancellationRequested();
 
-                var size = pdf.GetPageSize(pageIndex);
-                int width = (int)Math.Max(1, Math.Round(size.Width * targetZoom));
-                int height = (int)Math.Max(1, Math.Round(size.Height * targetZoom));
+                var page = pdf.GetPage(pageIndex).Render(targetZoom);
 
-                byte[] bitmapData = pdf.Render(pageIndex, (float)targetZoom, width, height);
-                
                 // create WriteableBitmap on UI thread because framebuffer locks may require UI thread
                 WriteableBitmap? wb = null;
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
-                    var pixelSize = new PixelSize(width, height);
-                    var dpi = new Vector(96, 96);
-                    wb = new WriteableBitmap(pixelSize, dpi, PixelFormat.Bgra8888, AlphaFormat.Unpremul);
-                    using (var fb = wb.Lock())
-                    {
-                        Marshal.Copy(bitmapData, 0, fb.Address, bitmapData.Length);
-                    }
+                    wb = CreateBitmap(page);
 
                     // add to cache
                     bitmapCache[key] = wb!;
@@ -228,13 +211,17 @@ namespace Majorsilence.PdfWidget.AvaloniaPdf
             }, ct).ConfigureAwait(false);
         }
 
-        /// <summary>The selected text, or an empty string. Only <see cref="PdfBackend.PdfJs"/> supports selecting.</summary>
+        /// <summary>The selected text, or an empty string.</summary>
         public string SelectedText => selection?.GetText() ?? string.Empty;
 
-        /// <summary>Gets a copy of the selected image, or null. Only <see cref="PdfBackend.PdfJs"/> supports selecting.</summary>
+        /// <summary>Gets a copy of the selected image, or null.</summary>
         public Bitmap? GetSelectedImage()
         {
-            if (selection?.Image?.GetBitmap() is not { } image) return null;
+            return selection?.Image?.GetBitmap() is { } image ? CreateBitmap(image) : null;
+        }
+
+        private static WriteableBitmap CreateBitmap(PdfBitmap image)
+        {
             var bitmap = new WriteableBitmap(new PixelSize(image.Width, image.Height), new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Unpremul);
             using var frame = bitmap.Lock();
             for (int y = 0; y < image.Height; y++)
@@ -242,7 +229,7 @@ namespace Majorsilence.PdfWidget.AvaloniaPdf
             return bitmap;
         }
 
-        /// <summary>Selects the text of every page. This needs <see cref="PdfBackend.PdfJs"/>.</summary>
+        /// <summary>Selects the text of every page.</summary>
         public void SelectAll()
         {
             selection?.SelectAll();
