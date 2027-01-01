@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<IsPackable>true</IsPackable>
+		<IsAotCompatible>true</IsAotCompatible>
+		<!-- .NET 8 would otherwise get an older C#. -->
+		<LangVersion>latest</LangVersion>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<Nullable>enable</Nullable>
+		<Description>
+			A managed C# PDF parser and renderer, ported from Mozilla's pdf.js. It reads the format itself and draws with SkiaSharp.
+		</Description>
+		<GenerateDocumentationFile>true</GenerateDocumentationFile>
+		<PackageTags>pdf parser renderer pdf.js managed</PackageTags>
+		<!-- A derivative of pdf.js, so it keeps that project's license rather than this repository's. -->
+		<PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+	</PropertyGroup>
+
+	<!-- Generated from pdf.js. The CMaps are Adobe's, under the BSD license beside them. -->
+	<ItemGroup>
+		<EmbeddedResource Include="Fonts\Data\*.txt" LogicalName="Majorsilence.PdfJs.Data.%(Filename)%(Extension)" />
+		<EmbeddedResource Include="Fonts\Data\CMaps\*.br" LogicalName="Majorsilence.PdfJs.Data.CMaps.%(Filename)%(Extension)" />
+		<EmbeddedResource Include="Fonts\Data\Standard\*.pfb;Fonts\Data\Standard\*.ttf" LogicalName="Majorsilence.PdfJs.Data.Standard.%(Filename)%(Extension)" />
+		<None Include="Fonts\Data\CMaps\LICENSE" Pack="true" PackagePath="licenses/cmaps/" />
+		<None Include="Fonts\Data\Standard\LICENSE_*" Pack="true" PackagePath="licenses/fonts/" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<PackageReference Include="SkiaSharp" Version="4.159.0" />
+		<PackageReference Include="SkiaSharp.NativeAssets.Linux" Version="4.159.0" />
+	</ItemGroup>
+
+	<!-- For the tests. -->
+	<ItemGroup>
+		<InternalsVisibleTo Include="Majorsilence.PdfJs.Tests" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<None Include="..\README.md" Pack="true" PackagePath="\" />
+		<None Include="LICENSE-pdfjs.txt" Pack="true" PackagePath="\" />
+		<None Include="NOTICE.md" Pack="true" PackagePath="\" />
+	</ItemGroup>
+</Project>

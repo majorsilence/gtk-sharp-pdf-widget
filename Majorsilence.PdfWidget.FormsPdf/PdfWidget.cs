@@ -1,6 +1,5 @@
 using System.Drawing;
-using System.Runtime.Intrinsics;
-using DtronixPdf;
+using System.Runtime.InteropServices;
 using Majorsilence.Forms;
 using Majorsilence.Forms.Drawing;
 using Majorsilence.Forms.Drawing.Imaging;
@@ -30,7 +29,7 @@ public class PdfWidget : UserControl
     private readonly List<PictureBox> pageBoxes = new();
     private readonly List<string> downloads = new();
 
-    private PdfDocument? pdf;
+    private PdfSource? pdf;
     private int currentPage;
 
     // Not every way of scrolling raises an event (the mouse wheel raises none), so the position is polled.
@@ -102,6 +101,9 @@ public class PdfWidget : UserControl
         ArrangeToolbar();
     }
 
+    /// <summary>The library to read PDF files with. A change applies to the next document that is loaded.</summary>
+    public PdfBackend Backend { get; set; }
+
     /// <summary>The number of pages in the loaded document, or 0 when nothing is loaded.</summary>
     public int PageCount => pageBoxes.Count;
 
@@ -130,8 +132,10 @@ public class PdfWidget : UserControl
             downloads.Add(pdfFileName);
         }
 
-        Show(PdfDocument.Load(pdfFileName, null));
+        Show(OpenDocument(pdfFileName));
     }
+
+    private PdfSource OpenDocument(string fileName) => PdfSource.Load(fileName, Backend == PdfBackend.PdfJs);
 
     /// <summary>Loads a PDF from a file path or an http(s) URL.</summary>
     public async Task LoadPdfAsync(string pdfFileName)
@@ -142,7 +146,7 @@ public class PdfWidget : UserControl
             downloads.Add(pdfFileName);
         }
 
-        Show(PdfDocument.Load(pdfFileName, null));
+        Show(OpenDocument(pdfFileName));
     }
 
     /// <summary>Saves a copy of the loaded document.</summary>
@@ -334,7 +338,7 @@ public class PdfWidget : UserControl
     private static void ShowError(string message, Exception ex) =>
         MessageBox.Show(message + Environment.NewLine + ex.Message);
 
-    private void Show(PdfDocument document)
+    private void Show(PdfSource document)
     {
         var previous = pdf;
         pdf = document;
@@ -405,28 +409,17 @@ public class PdfWidget : UserControl
         pageBoxes.Clear();
     }
 
-    private static unsafe Bitmap RenderPage(PdfDocument document, int index, float scale)
+    private static Bitmap RenderPage(PdfSource document, int index, float scale)
     {
-        using var page = document.GetPage(index);
-        int width = Math.Max(1, (int)(page.Width * scale));
-        int height = Math.Max(1, (int)(page.Height * scale));
+        var size = document.GetPageSize(index);
+        int width = Math.Max(1, (int)(size.Width * scale));
+        int height = Math.Max(1, (int)(size.Height * scale));
+        var pixels = document.Render(index, scale, width, height);
 
-        using var rendered = page.Render(new PdfPageRenderConfig
-        {
-            Scale = scale,
-            Viewport = Vector128.Create(0f, 0f, width, height)
-        });
-
-        // Pdfium and Format32bppArgb are both BGRA in memory.
+        // Format32bppArgb is BGRA in memory, as the pixels are.
         var bitmap = new Bitmap(width, height, PixelFormat.Format32bppArgb);
         var data = bitmap.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
-        for (int y = 0; y < height; y++)
-        {
-            Buffer.MemoryCopy(
-                (byte*)rendered.Pointer + y * rendered.Stride,
-                (byte*)data.Scan0 + y * data.Stride,
-                data.Stride, width * 4);
-        }
+        for (int y = 0; y < height; y++) Marshal.Copy(pixels, y * width * 4, data.Scan0 + y * data.Stride, width * 4);
 
         bitmap.UnlockBits(data);
         return bitmap;
@@ -503,10 +496,8 @@ public class PdfWidget : UserControl
         if (pdf is null || selectionBox?.Tag is not int index || area.Width == 0 || area.Height == 0)
             return string.Empty;
 
-        using var page = pdf.GetPage(index);
-
         // PDF coordinates start at the bottom left of the page; the screen's start at the top left.
-        return page.GetText(area.Left / Zoom, page.Height - area.Bottom / Zoom, area.Width / Zoom, area.Height / Zoom);
+        return pdf.GetText(index, area.Left / Zoom, pdf.GetPageSize(index).Height - area.Bottom / Zoom, area.Width / Zoom, area.Height / Zoom);
     }
 
     private static bool IsUrl(string path) =>

@@ -3,23 +3,20 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Runtime.Intrinsics;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
-using Avalonia.VisualTree;
-using DtronixPdf;
 
 namespace Majorsilence.PdfWidget.AvaloniaPdf
 {
     public partial class PdfWidget : UserControl, IDisposable
     {
-        // DtronixPdf document
-        private PdfDocument? pdf;
+        private PdfSource? pdf;
         private int pageCount = 0;
         private int currentPage = 0; // zero-based
         private double zoom = 1.0; // 1.0 == 100%
@@ -28,6 +25,9 @@ namespace Majorsilence.PdfWidget.AvaloniaPdf
 
         // Simple in-memory cache: key = pageIndex + "@" + zoomKey
         private readonly ConcurrentDictionary<string, WriteableBitmap> bitmapCache = new();
+
+        /// <summary>The library to read PDF files with. A change applies to the next document that is loaded.</summary>
+        public PdfBackend Backend { get; set; }
 
         public PdfWidget()
         {
@@ -45,13 +45,19 @@ namespace Majorsilence.PdfWidget.AvaloniaPdf
 
         private async void OpenButton_Click(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
         {
-            var dlg = new OpenFileDialog();
-            dlg.Filters.Add(new FileDialogFilter { Name = "PDF files", Extensions = { "pdf" } });
-            dlg.AllowMultiple = false;
-            var result = await dlg.ShowAsync(GetTopLevel());
-            if (result != null && result.Length > 0)
+            var topLevel = TopLevel.GetTopLevel(this);
+            if (topLevel == null) return;
+
+            var files = await topLevel.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
             {
-                await OpenAsync(result[0]);
+                Title = "Choose the PDF file",
+                AllowMultiple = false,
+                FileTypeFilter = new[] { FilePickerFileTypes.Pdf }
+            });
+            var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
+            if (path != null)
+            {
+                await OpenAsync(path);
             }
         }
 
@@ -71,7 +77,7 @@ namespace Majorsilence.PdfWidget.AvaloniaPdf
                 path = tmp;
             }
 
-            pdf = PdfDocument.Load(path, null);
+            pdf = PdfSource.Load(path, Backend == PdfBackend.PdfJs);
             pageCount = pdf.Pages;
             currentPage = 0;
             UpdatePageInfo();
@@ -166,21 +172,11 @@ namespace Majorsilence.PdfWidget.AvaloniaPdf
             {
                 ct.ThrowIfCancellationRequested();
 
-                var page = pdf.GetPage(pageIndex);
-                int width = (int)Math.Max(1, Math.Round(page.Width * targetZoom));
-                int height = (int)Math.Max(1, Math.Round(page.Height * targetZoom));
+                var size = pdf.GetPageSize(pageIndex);
+                int width = (int)Math.Max(1, Math.Round(size.Width * targetZoom));
+                int height = (int)Math.Max(1, Math.Round(size.Height * targetZoom));
 
-                var config = new PdfPageRenderConfig()
-                {
-                    Scale = (float)targetZoom,
-                    Viewport = Vector128.Create(0f, 0f, (float)width, (float)height)
-                };
-
-                var bitmap = page.Render(config);
-                long length = width * (long)height * 4;
-                int stride = width * 4;
-                byte[] bitmapData = new byte[length];
-                Marshal.Copy(new IntPtr(bitmap.Pointer), bitmapData, 0, (int)length);
+                byte[] bitmapData = pdf.Render(pageIndex, (float)targetZoom, width, height);
                 
                 // create WriteableBitmap on UI thread because framebuffer locks may require UI thread
                 WriteableBitmap? wb = null;
@@ -285,12 +281,6 @@ namespace Majorsilence.PdfWidget.AvaloniaPdf
             if (pageIndex < 0 || pageIndex >= PagesPanel.Children.Count) return;
             var control = PagesPanel.Children[pageIndex] as Control;
             control?.BringIntoView();
-        }
-
-        private Window? GetTopLevel()
-        {
-            // attempt to find a top-level Window to show dialogs
-            return this.GetVisualRoot() as Window;
         }
 
         public void Dispose()

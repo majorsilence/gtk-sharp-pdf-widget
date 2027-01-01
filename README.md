@@ -1,12 +1,13 @@
 # GTK Sharp PDF Widget
 
-This is a Pdfium-based GTK PDF viewer. It demonstrates using C# with .NET to load a PDF into a GTK widget.
+This is a GTK PDF viewer. It demonstrates using C# with .NET to load a PDF into a GTK widget.
+Pages are drawn by Pdfium, or optionally by a [C# port of pdf.js](#backends).
 
 ## Features
 
 - Load and display PDF files in a GTK widget.
 - Built with C# for .NET 8, .NET 10 and .NET 11.
-- Utilizes Pdfium for PDF rendering.
+- Utilizes Pdfium for PDF rendering, or the managed Majorsilence.PdfJs.
 
 ## Usuage
 
@@ -63,6 +64,38 @@ See PdfWidget.Forms for a working example:
 dotnet run --project PdfWidget.Forms -f net10.0 -- path/or/url/to/file.pdf
 ```
 
+## Backends
+
+Every widget has a `Backend` property that chooses the library for the next document it loads:
+
+```cs
+var pdfWidget = new Majorsilence.PdfWidget.GtkPdf.PdfWidget { Backend = PdfBackend.PdfJs };
+```
+
+- `PdfBackend.Pdfium` is the default, and uses the native Pdfium library.
+- `PdfBackend.PdfJs` uses `Majorsilence.PdfJs`, a C# port of Mozilla's [pdf.js](https://github.com/mozilla/pdf.js).
+  It reads the files itself and draws with SkiaSharp.
+
+To try it, add `--pdfjs` when running the PdfWidget.Forms sample.
+
+### Majorsilence.PdfJs
+
+The library can also be used without a widget:
+
+```cs
+using var document = Majorsilence.PdfJs.PdfDocument.Load("file.pdf", password: null);
+var page = document.GetPage(0);
+var bitmap = page.Render(scale: 2); // BGRA pixels
+string text = page.GetText();
+```
+
+It does not include pdf.js's interactive parts, such as form filling, scripting and annotation editing. It also differs in these ways:
+
+- Form fields and links without an appearance of their own are not drawn.
+- ICC profiles are not applied. The color space that the file gives as an alternative is used instead.
+- Knockout groups are drawn as ordinary ones, and UserUnit is ignored.
+- Some rarely used JPEG 2000 coding options are not supported.
+
 ### Development
 
 ### Requirements
@@ -78,6 +111,8 @@ This project references the following NuGet packages:
     - GTK 3
 - [DtronixPdf](https://www.nuget.org/packages/DtronixPdf/)
     - Pdfium support
+- [SkiaSharp](https://www.nuget.org/packages/SkiaSharp)
+    - Drawing in Majorsilence.PdfJs
 
 ### Getting Started
 
@@ -117,11 +152,15 @@ This project has no defined license other than:  You can use this in any softwar
 
 If you require a license; MIT License.
 
+Majorsilence.PdfJs is the exception. It is derived from pdf.js and keeps that project's Apache License 2.0.
+See its [NOTICE](Majorsilence.PdfJs/NOTICE.md), which also lists the fonts and character maps it contains.
+
 ## Contributing
 
 Contributions are welcome! Please open an issue or submit a pull request.
 
 ## Acknowledgements
 
+- [pdf.js](https://github.com/mozilla/pdf.js)
 - [GtkSharp](https://www.nuget.org/packages/GtkSharp)
 - [DtronixPdf](https://www.nuget.org/packages/DtronixPdf/)
