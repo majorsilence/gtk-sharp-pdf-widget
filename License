@@ -1,3 +1,12 @@
+This license covers everything in this repository except the Majorsilence.PdfJs folder.
+
+Majorsilence.PdfJs is derived from Mozilla's pdf.js and is licensed under the
+Apache License, Version 2.0. It also contains fonts and character maps with
+licenses of their own. See Majorsilence.PdfJs/LICENSE-pdfjs.txt and
+Majorsilence.PdfJs/NOTICE.md.
+
+-------------------------------------------------------------------------------
+
 Dual license
 
 License:  There is no license.  You can use this in any software with any license you want.

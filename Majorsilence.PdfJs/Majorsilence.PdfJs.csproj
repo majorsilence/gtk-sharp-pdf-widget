@@ -13,8 +13,9 @@
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<PackageTags>pdf parser renderer pdf.js managed</PackageTags>
-		<!-- A derivative of pdf.js, so it keeps that project's license rather than this repository's. -->
-		<PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+		<!-- A derivative of pdf.js, so it keeps that project's license rather than this repository's. The others are for the
+			character maps and Foxit fonts (BSD-3-Clause) and Liberation Sans (OFL-1.1). See NOTICE.md. -->
+		<PackageLicenseExpression>Apache-2.0 AND BSD-3-Clause AND OFL-1.1</PackageLicenseExpression>
 	</PropertyGroup>
 
 	<!-- Generated from pdf.js. The CMaps are Adobe's, under the BSD license beside them. -->
