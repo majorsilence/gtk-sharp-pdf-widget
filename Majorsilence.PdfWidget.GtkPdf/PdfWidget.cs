@@ -199,6 +199,12 @@ namespace Majorsilence.PdfWidget.GtkPdf
         {
             byte[] byteArray = new byte[length];
             System.Runtime.InteropServices.Marshal.Copy(bitmapPointer, byteArray, 0, length);
+            // A Pixbuf has red first, where Pdfium has blue.
+            for (int i = 0; i + 2 < length; i += 4)
+            {
+                (byteArray[i], byteArray[i + 2]) = (byteArray[i + 2], byteArray[i]);
+            }
+
             return byteArray;
         }
 
