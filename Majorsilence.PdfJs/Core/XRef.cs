@@ -46,6 +46,16 @@ internal sealed partial class XRef(Stream stream, string? password) : IObjectSou
     public Dict Trailer { get; private set; } = new();
     public Dict Root { get; private set; } = new();
 
+    /// <summary>The version of the format that the file begins with.</summary>
+    public string? HeaderVersion
+    {
+        get
+        {
+            var start = stream.GetByteRange(stream.Start, stream.Start + 8);
+            return start.Length == 8 && start.StartsWith("%PDF-"u8) && start[5] is >= (byte)'1' and <= (byte)'9' ? System.Text.Encoding.Latin1.GetString(start[5..]) : null;
+        }
+    }
+
     [GeneratedRegex(@"\b(endobj|[0-9]+\s+[0-9]+\s+obj|xref|trailer\s*<<)\b")]
     private static partial Regex EndOfObject();
 
@@ -61,7 +71,11 @@ internal sealed partial class XRef(Stream stream, string? password) : IObjectSou
         try
         {
             startXRefs.Enqueue(startXRef);
-            if (TrySetTrailer(ReadXRef())) return;
+            if (TrySetTrailer(ReadXRef()))
+            {
+                StartXRef = startXRef;
+                return;
+            }
         }
         catch (Exception ex) when (IsRecoverable(ex))
         {
@@ -70,6 +84,53 @@ internal sealed partial class XRef(Stream stream, string? password) : IObjectSou
 
         encryption = null;
         if (!TrySetTrailer(IndexObjects())) throw new PdfFormatException("Invalid PDF structure.");
+    }
+
+    /// <summary>Where the last cross-reference section is, or null if it was of no use.</summary>
+    public int? StartXRef { get; private set; }
+
+    public CipherFactory? Encryption => encryption;
+
+    /// <summary>Whether the file keeps its cross-references in streams.</summary>
+    public bool UsesXRefStreams => Primitives.IsName(topDict?.GetRaw("Type"), "XRef");
+
+    /// <summary>Where the PDF starts in the file, which offsets count from.</summary>
+    public int Start => stream.Start;
+
+    private readonly SortedDictionary<int, (Ref Ref, object? Value)> changes = new();
+
+    /// <summary>The objects that were changed or added.</summary>
+    public IReadOnlyCollection<(Ref Ref, object? Value)> Changes => changes.Values;
+
+    /// <summary>The objects of the file as it was opened: the number, whether it is by itself, and where it is.</summary>
+    public IEnumerable<(int Num, int Gen, bool Uncompressed, long Offset)> Entries =>
+        entries.Where(e => e.Key > 0 && GetEntry(e.Key) is not null).OrderBy(e => e.Key).Select(e => (e.Key, e.Value.Gen, e.Value.Uncompressed, e.Value.Offset));
+
+    /// <summary>The first number that no object has.</summary>
+    public int NextNumber => Math.Max(Math.Max(Trailer.GetInt("Size"), entries.Count == 0 ? 1 : entries.Keys.Max() + 1), changes.Count == 0 ? 1 : changes.Keys.Last() + 1);
+
+    /// <summary>Replaces an object.</summary>
+    public void SetObject(Ref reference, object? value)
+    {
+        if ((value as Dict ?? (value as BaseStream)?.Dict) is { } dict) dict.ObjId = reference.ToString();
+        changes[reference.Num] = (reference, value);
+    }
+
+    /// <summary>Adds an object.</summary>
+    public Ref AddObject(object? value)
+    {
+        var reference = new Ref(NextNumber, 0);
+        SetObject(reference, value);
+        return reference;
+    }
+
+    /// <summary>Notes that an object is to be saved. Returns false if it is not one by itself.</summary>
+    public bool MarkChanged(Dict dict)
+    {
+        if (Ref.Parse(dict.ObjId) is not { } reference) return false;
+        // What belongs to the file is this object, even if the one given is a copy.
+        if (!changes.ContainsKey(reference.Num)) SetObject(reference, Fetch(reference));
+        return true;
     }
 
     public static bool IsRecoverable(Exception ex) =>
@@ -424,6 +485,12 @@ internal sealed partial class XRef(Stream stream, string? password) : IObjectSou
     /// <summary>Gets an object. Missing objects and circular references give null.</summary>
     public object? Fetch(Ref reference, bool suppressEncryption = false)
     {
+        if (changes.TryGetValue(reference.Num, out var changed))
+        {
+            (changed.Value as BaseStream)?.Reset();
+            return changed.Value;
+        }
+
         var entry = GetEntry(reference.Num);
         // Only objects outside object streams have strings that are encrypted one by one.
         if (cache.TryGetValue(reference.Num, out var cached) && !(suppressEncryption && entry?.Uncompressed == true))

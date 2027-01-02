@@ -7,7 +7,7 @@ namespace Majorsilence.PdfWidget.FormsPdf;
 
 internal enum ToolbarIcon
 {
-    Open, Save, Print, First, Previous, Next, Last, ZoomOut, ZoomIn
+    Open, Save, Print, First, Previous, Next, Last, ZoomOut, ZoomIn, Find
 }
 
 /// <summary>A flat, square button that draws its own line icon, so no image files or icon fonts are needed.</summary>
@@ -23,6 +23,7 @@ internal sealed class ToolbarButton : Button
         [ToolbarIcon.Previous] = [[12, 5, 7, 10, 12, 15]],
         [ToolbarIcon.Next] = [[8, 5, 13, 10, 8, 15]],
         [ToolbarIcon.Last] = [[14, 5, 14, 15], [6, 5, 11, 10, 6, 15]],
+        [ToolbarIcon.Find] = [[13, 8, 12, 5, 8, 3, 5, 5, 3, 8, 5, 12, 8, 13, 12, 12, 13, 8], [12, 12, 17, 17]],
         [ToolbarIcon.ZoomOut] = [[5, 10, 15, 10]],
         [ToolbarIcon.ZoomIn] = [[5, 10, 15, 10], [10, 5, 10, 15]]
     };

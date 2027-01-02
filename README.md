@@ -20,9 +20,10 @@ Version 2 used Pdfium. It is on the [2.x branch](https://github.com/majorsilence
 ## Features
 
 - Open PDF files from disk, zoom and move between pages.
-- Save and print, in the GTK and Majorsilence.Forms widgets.
+- Save, and print in the GTK and Majorsilence.Forms widgets.
 - Load from a file path or web address in code, in the GTK and Majorsilence.Forms widgets.
 - [Select and copy text and images](#selecting-text-and-images).
+- [Find text, follow links, fill in forms and highlight](#finding-filling-in-and-highlighting).
 - Targets .NET 8, .NET 10 and .NET 11.
 - The Majorsilence.Forms widget and Majorsilence.PdfJs are compatible with native AOT.
 
@@ -110,6 +111,19 @@ dotnet run --project Majorsilence.PdfWidget.AvaloniaPdf -f net10.0
 
 In code, use `SelectedText`, `GetSelectedImage()`, `SelectAll()` and `CopySelection()`, which is `CopySelectionAsync()` in Avalonia.
 
+## Finding, filling in and highlighting
+
+| To | Do this |
+| --- | --- |
+| Find text | Ctrl+F, type it and press Enter. Shift+Enter goes back |
+| Follow a link | Click it. Web and mail addresses open in the browser or mail program |
+| Fill in a form | Click a field. Enter or a click elsewhere keeps the text, Esc drops it |
+| Highlight | Select text and use the right-click menu |
+| Remove a highlight or other annotation | The right-click menu |
+
+Saving keeps all of these changes. In code, use `FindAsync()`, `HighlightSelection()` and the `LinkClicked` event. `Document` gives
+the document that is shown, for [everything else](#majorsilencepdfjs), and changes made to it show at once.
+
 ## Upgrading from version 2
 
 - Pdfium and the DtronixPdf dependency are gone. The methods for loading, saving and printing are the same.
@@ -137,13 +151,38 @@ foreach (PdfImage image in layout.Images)
 }
 ```
 
-It reads and draws documents. The interactive parts of pdf.js, such as form filling, scripting and annotation editing, are not included.
-Other limits:
+It also finds text, fills in forms, adds annotations and saves the result:
 
-- Form fields and links without an appearance of their own are not drawn.
-- ICC profiles are not applied. The color space that the file gives as an alternative is used instead.
-- Knockout groups are drawn as ordinary ones, and UserUnit is ignored.
-- Some rarely used JPEG 2000 coding options are not supported.
+```cs
+foreach (var (start, end) in layout.Find("invoice", PdfFindOptions.WholeWords))
+{
+    page.AddHighlight(layout.GetRectangles(start, end), new PdfColor(255, 235, 60));
+}
+
+document.FindFormField("name")!.Value = "Ada";
+page.AddText(new PdfRectangle(50, 50, 200, 30), "Approved", new PdfColor(200, 0, 0));
+document.Save("filled.pdf");
+```
+
+| Member | Gives |
+| --- | --- |
+| `PdfDocument.FormFields` | The fields of a form, to read, fill in or reset |
+| `PdfPage.AddHighlight`, `AddInk`, `AddText`, `AddImage` | New annotations |
+| `PdfPage.GetAnnotations` | The annotations of a page, to read or remove |
+| `PdfDocument.Info`, `Outline`, `Attachments`, `GetPageLabel` | What the document says about itself |
+| `PdfPage.GetLinks` | Links, and where they lead |
+| `PdfPage.GetStructure` | Headings, tables and alternative text, for accessibility |
+
+Changes are added to the end of the file and the original contents stay in it, so what was replaced can still be recovered.
+Encrypted files stay encrypted with the same password.
+
+Limits:
+
+- Scripts in documents are not run, so fields that are computed from others do not change with them.
+- XFA forms are not supported. Most of them also contain an ordinary form, which is used instead.
+- Signatures are shown but not checked, and documents cannot be signed.
+- Text in letters that the form's own font and Helvetica lack is saved without an appearance, and each viewer draws it with a font of its own.
+- Small differences in color from other viewers are possible, as DeviceCMYK is converted with a color profile like in pdf.js.
 
 ## Development
 
@@ -173,7 +212,7 @@ Contributions are welcome! Please open an issue or submit a pull request.
 | --- | --- |
 | The widgets, samples and everything else not listed below | Any license you want, or the MIT License. See [License](https://github.com/majorsilence/Majorsilence.PdfWidget/blob/main/License) |
 | `Majorsilence.PdfJs` | [Apache License 2.0](https://github.com/majorsilence/Majorsilence.PdfWidget/blob/main/Majorsilence.PdfJs/LICENSE-pdfjs.txt), because it is derived from pdf.js |
-| Fonts and character maps in `Majorsilence.PdfJs` | BSD 3-Clause and SIL Open Font License 1.1. See [NOTICE](https://github.com/majorsilence/Majorsilence.PdfWidget/blob/main/Majorsilence.PdfJs/NOTICE.md) |
+| Fonts, character maps, Unicode tables and the color profile in `Majorsilence.PdfJs` | BSD 3-Clause, SIL Open Font License 1.1, Unicode License v3 and CC0 1.0. See [NOTICE](https://github.com/majorsilence/Majorsilence.PdfWidget/blob/main/Majorsilence.PdfJs/NOTICE.md) |
 
 The widget packages depend on `Majorsilence.PdfJs`. An application that is distributed with it has to include
 its licenses and notice, which are in the `Majorsilence.PdfJs` package.

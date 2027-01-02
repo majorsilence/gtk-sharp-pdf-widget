@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -15,7 +16,8 @@ internal sealed class PdfSelection(PdfDocument document)
 {
     private readonly record struct TextRange(int Page, int Start, int End);
 
-    private readonly Dictionary<int, Task<PdfPageLayout>> layouts = new();
+    // Searching does not stay on one thread.
+    private readonly ConcurrentDictionary<int, Task<PdfPageLayout>> layouts = new();
     private TextRange anchor, focus;
     private int clicks;
     private (int Page, double X, double Y) pressed;
@@ -38,8 +40,7 @@ internal sealed class PdfSelection(PdfDocument document)
 
     private Task<PdfPageLayout> Load(int page)
     {
-        if (!layouts.TryGetValue(page, out var task)) layouts[page] = task = Read(page);
-        return task;
+        return layouts.GetOrAdd(page, Read);
     }
 
     // A page that cannot be read has nothing to select.
@@ -128,6 +129,44 @@ internal sealed class PdfSelection(PdfDocument document)
         anchor = new TextRange(0, 0, 0);
         int last = document.PageCount - 1, length = GetLayout(last)?.Length ?? 0;
         focus = new TextRange(last, length, length);
+    }
+
+    /// <summary>Selects part of the text of a page.</summary>
+    public void Select(int page, int start, int end)
+    {
+        Clear();
+        anchor = new TextRange(page, start, start);
+        focus = new TextRange(page, end, end);
+    }
+
+    /// <summary>Where the selection starts and ends, or null without one.</summary>
+    public ((int Page, int Position) Start, (int Page, int Position) End)? Range
+    {
+        get
+        {
+            if (!HasText) return null;
+            var all = new[] { (anchor.Page, anchor.Start), (anchor.Page, anchor.End), (focus.Page, focus.Start), (focus.Page, focus.End) };
+            return (all.Min(), all.Max());
+        }
+    }
+
+    /// <summary>Gets the text of a page without waiting for it, or null if it cannot be read.</summary>
+    public async Task<PdfPageLayout?> GetLayoutAsync(int page)
+    {
+        try
+        {
+            return await Load(page).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Reads the pages again the next time that they are needed, as their text may be another.</summary>
+    public void Forget(IEnumerable<int> pages)
+    {
+        foreach (int page in pages) layouts.TryRemove(page, out _);
     }
 
     /// <summary>Selects nothing.</summary>

@@ -41,10 +41,15 @@ public class PdfWidget : UserControl
     private readonly Control[] centerGroup;
     private readonly Control[] endButtons;
     private readonly Control[] rightGroup;
+    private readonly Control[] findControls;
 
     private PdfSelection? selection;
+    private PdfActions? actions;
+    private readonly TextBox findBox;
+    private TextBox? editor;
     private readonly ContextMenuStrip pageMenu = new();
-    private readonly MenuItem copyItem, saveImageItem;
+    private readonly MenuItem copyItem, saveImageItem, highlightItem, removeItem;
+    private PdfAnnotation? menuAnnotation;
     private (PictureBox? Box, Point Location, DateTime Time, int Count) lastClick;
 
     /// <summary>Creates an empty viewer. Use the Open button or <see cref="LoadPdf"/> to show a document.</summary>
@@ -91,11 +96,23 @@ public class PdfWidget : UserControl
         leftGroup = [open, save, print];
         centerGroup = [first, previous, pageNumber, pageCountLabel, next, last];
         endButtons = [first, last];
-        rightGroup = [zoomOut, zoomLabel, zoomIn];
+        findBox = new TextBox { Size = new Size(120, 28), Enabled = false, AccessibleName = "Text to find" };
+        findBox.KeyDown += async (_, e) =>
+        {
+            if (e.KeyCode != Keys.Enter) return;
+            e.Handled = e.SuppressKeyPress = true;
+            await FindFromToolbarAsync(e.Shift);
+        };
+        toolbar.Controls.Add(findBox);
+        var find = AddButton(ToolbarIcon.Find, "Find next", async () => await FindFromToolbarAsync(false));
+        rightGroup = [findBox, find, zoomOut, zoomLabel, zoomIn];
+        findControls = [findBox, find];
 
         copyItem = pageMenu.Items.Add("Copy", null, (_, _) => CopySelection());
         saveImageItem = pageMenu.Items.Add("Save image as...", null, async (_, _) => await SaveImageWithDialogAsync());
         pageMenu.Items.Add("Select all text", null, (_, _) => SelectAll());
+        highlightItem = pageMenu.Items.Add("Highlight", null, (_, _) => HighlightSelection());
+        removeItem = pageMenu.Items.Add("Remove annotation", null, (_, _) => menuAnnotation?.Remove());
         viewer.KeyDown += OnViewerKeyDown;
 
         scrollWatcher.Tick += (_, _) => OnScrolled();
@@ -119,6 +136,40 @@ public class PdfWidget : UserControl
             if (PageCount == 0) return;
             SetCurrentPage(Math.Clamp(value, 0, PageCount - 1));
             ScrollToPage(currentPage);
+        }
+    }
+
+    /// <summary>The loaded document, or null. Changes to its form fields and annotations show at once. Loading another document disposes it.</summary>
+    public PdfDocument? Document => pdf;
+
+    /// <summary>Raised when a link that leads out of the document is clicked. Web and mail addresses are opened unless this is handled.</summary>
+    public event EventHandler<PdfLinkEventArgs>? LinkClicked;
+
+    /// <summary>Selects the next place where some text is, and shows it.</summary>
+    /// <param name="text">What to look for.</param>
+    /// <param name="options">How to look for it.</param>
+    /// <param name="backwards">Whether to look for the place before instead.</param>
+    /// <returns>Whether it was found.</returns>
+    public async Task<bool> FindAsync(string text, PdfFindOptions options = PdfFindOptions.None, bool backwards = false)
+    {
+        var document = pdf;
+        if (actions is null || await actions.FindAsync(text, options, backwards, currentPage) is not var (page, area) || pdf != document) return false;
+        SetCurrentPage(page);
+        ScrollToArea(page, area.Y);
+        InvalidatePages();
+        return true;
+    }
+
+    /// <summary>Adds a highlight to the document over the selected text.</summary>
+    public void HighlightSelection()
+    {
+        try
+        {
+            actions?.HighlightSelection();
+        }
+        catch (Exception ex)
+        {
+            ShowError("Error highlighting.", ex);
         }
     }
 
@@ -270,6 +321,10 @@ public class PdfWidget : UserControl
     {
         const int margin = 8, gap = 4;
         static int WidthOf(IEnumerable<Control> group) => group.Sum(c => c.Width + gap) - gap;
+        // The search box is the first to go.
+        bool noFind = toolbar.Width < WidthOf(leftGroup) + WidthOf(centerGroup) + WidthOf(this.rightGroup) + margin * 4;
+        foreach (var control in findControls) control.Visible = !noFind;
+        var rightGroup = noFind ? this.rightGroup.Except(findControls).ToArray() : this.rightGroup;
 
         void Place(IEnumerable<Control> group, int x)
         {
@@ -397,10 +452,12 @@ public class PdfWidget : UserControl
         var previous = pdf;
         pdf = document;
         selection = new PdfSelection(document);
+        actions = new PdfActions(document, selection);
+        document.Changed += OnDocumentChanged;
         RenderPages();
         previous?.Dispose();
 
-        pageNumber.Enabled = true;
+        pageNumber.Enabled = findBox.Enabled = true;
         SetCurrentPage(0);
         pageCountLabel.Text = "/ " + document.PageCount;
         pageCountLabel.Width = TextRenderer.MeasureText(pageCountLabel.Text, pageCountLabel.Font).Width + 8;
@@ -450,6 +507,7 @@ public class PdfWidget : UserControl
 
     private void ClearPages()
     {
+        CloseEditor(true);
         viewer.AutoScrollPosition = Point.Empty;
 
         foreach (var box in pageBoxes)
@@ -490,6 +548,141 @@ public class PdfWidget : UserControl
         lastScroll = viewer.AutoScrollPosition.Y;
     }
 
+    private void ScrollToArea(int page, double y)
+    {
+        int offset = pageBoxes[page].Top - pageBoxes[0].Top + (int)(y * Zoom);
+        // Some of what is above it stays in view.
+        viewer.AutoScrollPosition = new Point(-viewer.AutoScrollPosition.X, Math.Max(0, offset - (y > 0 ? viewer.Height / 4 : 0)));
+        lastScroll = viewer.AutoScrollPosition.Y;
+    }
+
+    private async Task FindFromToolbarAsync(bool backwards)
+    {
+        try
+        {
+            bool found = await FindAsync(findBox.Text, PdfFindOptions.None, backwards);
+            findBox.ForeColor = found || findBox.Text.Length == 0 ? Palette.Text : Color.Firebrick;
+        }
+        catch (Exception ex)
+        {
+            ShowError("Error searching.", ex);
+        }
+    }
+
+    // Draws the pages that look different now.
+    private void OnDocumentChanged(object? sender, PdfChangedEventArgs e)
+    {
+        if (InvokeRequired)
+        {
+            BeginInvoke(() => OnDocumentChanged(sender, e));
+            return;
+        }
+
+        if (sender != pdf) return;
+        selection?.Forget(e.Pages);
+        foreach (int page in e.Pages.Where(p => p < pageBoxes.Count))
+        {
+            var box = pageBoxes[page];
+            var previous = box.Image;
+            box.Image = RenderPage(pdf!, page, Zoom);
+            previous?.Dispose();
+        }
+    }
+
+    private void FollowLink(PdfLinkTarget target)
+    {
+        if (actions!.GetTarget(target, currentPage) is var (page, y))
+        {
+            SetCurrentPage(page);
+            ScrollToArea(page, y);
+            return;
+        }
+
+        var args = new PdfLinkEventArgs(target);
+        LinkClicked?.Invoke(this, args);
+        if (args.Handled || PdfActions.GetWebAddress(target) is not { } address || OperatingSystem.IsBrowser()) return;
+        try
+        {
+            using var _ = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(address.AbsoluteUri) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            ShowError("Error opening the link.", ex);
+        }
+    }
+
+    private void UseField(PictureBox box, PdfFormWidget widget)
+    {
+        var field = widget.Field;
+        if (field.Type is PdfFormFieldType.CheckBox or PdfFormFieldType.RadioButton)
+        {
+            widget.Click();
+        }
+        else if (field.Type == PdfFormFieldType.Text)
+        {
+            ShowEditor(box, widget);
+        }
+        else
+        {
+            var menu = new ContextMenuStrip();
+            foreach (var (option, isChosen) in PdfActions.GetChoices(field))
+                menu.Items.Add((isChosen ? "\u2713 " : "") + option.Label, null, (_, _) => PdfActions.Choose(field, option));
+            if (field.IsEditable) menu.Items.Add("Other...", null, (_, _) => ShowEditor(box, widget));
+            menu.Show(box, new Point((int)(widget.Bounds.X * Zoom), (int)((widget.Bounds.Y + widget.Bounds.Height) * Zoom)));
+        }
+    }
+
+    // A text box over the field, which changes the field when it is left.
+    private void ShowEditor(PictureBox box, PdfFormWidget widget)
+    {
+        CloseEditor(true);
+        var area = widget.Bounds;
+        var text = editor = new TextBox
+        {
+            Text = widget.Field.Value.ReplaceLineEndings(Environment.NewLine),
+            Multiline = widget.Field.IsMultiline,
+            Location = new Point(box.Left + (int)(area.X * Zoom), box.Top + (int)(area.Y * Zoom)),
+            Size = new Size(Math.Max(40, (int)(area.Width * Zoom)), Math.Max(24, (int)(area.Height * Zoom))),
+            Tag = widget.Field,
+            AccessibleName = widget.Field.Description is { Length: > 0 } description ? description : widget.Field.Name
+        };
+        if (widget.Field.IsPassword) text.PasswordChar = '*';
+        if (widget.Field.MaxLength > 0) text.MaxLength = widget.Field.MaxLength;
+        text.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode != Keys.Escape && (e.KeyCode != Keys.Enter || text.Multiline)) return;
+            e.Handled = e.SuppressKeyPress = true;
+            CloseEditor(e.KeyCode == Keys.Enter);
+            viewer.Focus();
+        };
+        text.LostFocus += (_, _) =>
+        {
+            if (editor == text) CloseEditor(true);
+        };
+        viewer.Controls.Add(text);
+        text.BringToFront();
+        text.Focus();
+        text.SelectAll();
+    }
+
+    private void CloseEditor(bool keep)
+    {
+        if (editor is not { } text) return;
+        editor = null;
+        string value = text.Text.ReplaceLineEndings("\n");
+        viewer.Controls.Remove(text);
+        text.Dispose();
+        if (!keep || text.Tag is not PdfFormField field || field.Value.ReplaceLineEndings("\n") == value) return;
+        try
+        {
+            field.Value = value;
+        }
+        catch (Exception ex)
+        {
+            ShowError("Error filling in the field.", ex);
+        }
+    }
+
     private void OnScrolled()
     {
         if (pageBoxes.Count == 0 || viewer.AutoScrollPosition.Y == lastScroll) return;
@@ -519,8 +712,9 @@ public class PdfWidget : UserControl
 
     private void OnViewerKeyDown(object? sender, KeyEventArgs e)
     {
-        if (selection is null || !e.Control || e.KeyCode is not (Keys.C or Keys.A)) return;
-        if (e.KeyCode == Keys.C) CopySelection();
+        if (selection is null || !e.Control || e.KeyCode is not (Keys.C or Keys.A or Keys.F)) return;
+        if (e.KeyCode == Keys.F) findBox.Focus();
+        else if (e.KeyCode == Keys.C) CopySelection();
         else SelectAll();
         e.Handled = e.SuppressKeyPress = true;
     }
@@ -529,6 +723,7 @@ public class PdfWidget : UserControl
     {
         if (selection is null || sender is not PictureBox box) return;
         var (page, x, y) = GetPagePoint(box, e.Location);
+        CloseEditor(true);
         viewer.Focus();
         if (e.Button == MouseButtons.Right)
         {
@@ -537,11 +732,22 @@ public class PdfWidget : UserControl
             copyItem.Text = selection.Image is null ? "Copy" : "Copy image";
             copyItem.Enabled = selection.Image is not null || selection.HasText;
             saveImageItem.Enabled = selection.Image is not null;
+            bool canAnnotate = actions!.CanAnnotate;
+            menuAnnotation = canAnnotate ? actions.GetAnnotation(page, x, y) : null;
+            highlightItem.Enabled = canAnnotate && selection.HasText;
+            removeItem.Enabled = menuAnnotation is not null;
             pageMenu.Show(box, e.Location);
             return;
         }
 
         if (e.Button != MouseButtons.Left) return;
+        if (actions!.GetField(page, x, y) is { } field)
+        {
+            UseField(box, field);
+            return;
+        }
+
+        actions.PressLink(page, x, y);
 
         // Counted here because there is no event for a third click.
         bool again = lastClick.Box == box && DateTime.UtcNow - lastClick.Time < TimeSpan.FromMilliseconds(SystemInformation.DoubleClickTime) &&
@@ -562,14 +768,22 @@ public class PdfWidget : UserControl
         }
         else
         {
-            box.Cursor = selection.IsText(page, x, y) ? Cursors.IBeam : Cursors.Default;
+            box.Cursor = actions!.IsClickable(page, x, y) ? Cursors.Hand : selection.IsText(page, x, y) ? Cursors.IBeam : Cursors.Default;
         }
     }
 
     private void OnPageMouseUp(object? sender, MouseEventArgs e)
     {
-        if (e.Button != MouseButtons.Left || selection is not { IsSelecting: true }) return;
+        if (e.Button != MouseButtons.Left || selection is not { IsSelecting: true } || sender is not PictureBox box) return;
         selection.Release();
+        var (page, x, y) = GetPagePoint(box, e.Location);
+        if (actions!.ReleaseLink(page, x, y) is { } link)
+        {
+            InvalidatePages();
+            FollowLink(link.Target);
+            return;
+        }
+
         InvalidatePages();
         if (selection.HasText) CopySelection();
     }

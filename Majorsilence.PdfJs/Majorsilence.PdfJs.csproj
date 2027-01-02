@@ -15,7 +15,7 @@
 		<PackageTags>pdf parser renderer pdf.js managed</PackageTags>
 		<!-- A derivative of pdf.js, so it keeps that project's license rather than this repository's. The others are for the
 			character maps and Foxit fonts (BSD-3-Clause) and Liberation Sans (OFL-1.1). See NOTICE.md. -->
-		<PackageLicenseExpression>Apache-2.0 AND BSD-3-Clause AND OFL-1.1</PackageLicenseExpression>
+		<PackageLicenseExpression>Apache-2.0 AND BSD-3-Clause AND OFL-1.1 AND CC0-1.0 AND Unicode-3.0</PackageLicenseExpression>
 	</PropertyGroup>
 
 	<!-- Generated from pdf.js. The CMaps are Adobe's, under the BSD license beside them. -->
@@ -23,6 +23,9 @@
 		<EmbeddedResource Include="Fonts\Data\*.txt" LogicalName="Majorsilence.PdfJs.Data.%(Filename)%(Extension)" />
 		<EmbeddedResource Include="Fonts\Data\CMaps\*.br" LogicalName="Majorsilence.PdfJs.Data.CMaps.%(Filename)%(Extension)" />
 		<EmbeddedResource Include="Fonts\Data\Standard\*.pfb;Fonts\Data\Standard\*.ttf" LogicalName="Majorsilence.PdfJs.Data.Standard.%(Filename)%(Extension)" />
+		<EmbeddedResource Include="Graphics\Data\CGATS001Compat-v2-micro.icc" LogicalName="Majorsilence.PdfJs.Data.cmyk.icc" />
+		<None Include="Fonts\Data\LICENSE_UNICODE" Pack="true" PackagePath="licenses/unicode/" />
+		<None Include="Graphics\Data\LICENSE_CGATS001" Pack="true" PackagePath="licenses/icc/" />
 		<None Include="Fonts\Data\CMaps\LICENSE" Pack="true" PackagePath="licenses/cmaps/" />
 		<None Include="Fonts\Data\Standard\LICENSE_*" Pack="true" PackagePath="licenses/fonts/" />
 	</ItemGroup>

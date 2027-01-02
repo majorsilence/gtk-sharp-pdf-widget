@@ -43,6 +43,9 @@ internal readonly record struct ShownGlyph(int Code, int Glyph, double Width, st
     public (double Advance, double X, double Y) Vertical { get; init; }
 }
 
+/// <summary>A character as a font's strings hold it.</summary>
+internal readonly record struct EncodedCharacter(string Code, double Width, bool IsSpace, string Text);
+
 /// <summary>A font dictionary: turns strings into glyphs, widths and text.</summary>
 internal sealed class PdfFont
 {
@@ -86,10 +89,13 @@ internal sealed class PdfFont
 
         toUnicode = Try(() => CMap.Parse(dict.Get("ToUnicode")));
         var descriptor = font.GetDict("FontDescriptor");
+        (Ascent, Descent) = (descriptor?.GetNumber("Ascent") / 1000 ?? 0, -Math.Abs(descriptor?.GetNumber("Descent") / 1000 ?? 0));
         Name = StripSubset(font.GetName("BaseFont") ?? descriptor?.GetName("FontName") ?? dict.GetName("BaseFont") ?? "");
         flags = descriptor?.GetInt("Flags") ?? 0;
         standardFont = FontData.GetStandardFont(Name);
         isTrueType = subtype is "TrueType" or "CIDFontType2";
+        if (Ascent == 0 && Descent == 0 && standardFont is not (null or "Symbol" or "ZapfDingbats"))
+            (Ascent, Descent) = standardFont[0] switch { 'C' => (0.629, -0.157), 'H' => (0.718, -0.207), _ => (0.683, -0.217) };
 
         var file = new[] { "FontFile", "FontFile2", "FontFile3" }.Select(key => Try(() => descriptor?.Get(key) as BaseStream))
             .FirstOrDefault(s => s is not null);
@@ -150,6 +156,12 @@ internal sealed class PdfFont
     public FontProgram? Program { get; }
     public SubstituteFont? Substitute { get; }
     public double[] Matrix { get; }
+
+    /// <summary>How far characters reach above the line, or zero if that is not known.</summary>
+    public double Ascent { get; }
+
+    /// <summary>How far characters reach below the line. This is not positive.</summary>
+    public double Descent { get; }
 
     /// <summary>For Type 3 fonts, the content stream of each glyph by name.</summary>
     public Dict? CharProcs { get; }
@@ -277,6 +289,52 @@ internal sealed class PdfFont
         return result;
     }
 
+    private Dictionary<string, EncodedCharacter>? codes;
+
+    /// <summary>Finds the codes for some text, or returns null if the font lacks part of it.</summary>
+    public List<EncodedCharacter>? Encode(string text)
+    {
+        codes ??= ReadCodes();
+        var result = new List<EncodedCharacter>(text.Length);
+        foreach (var rune in text.EnumerateRunes())
+        {
+            if (!codes.TryGetValue(rune.ToString(), out var found)) return null;
+            result.Add(found);
+        }
+
+        return result;
+    }
+
+    private Dictionary<string, EncodedCharacter> ReadCodes()
+    {
+        var result = new Dictionary<string, EncodedCharacter>();
+        int missing = Math.Max(0, Program?.FindGlyph(".notdef") ?? 0);
+        void Add(string code, ShownGlyph glyph)
+        {
+            bool drawn = glyph.Glyph >= 0 && (Substitute is not null || glyph.Glyph != missing);
+            if (glyph.Text.Length > 0 && (drawn || glyph.Text == " ")) result.TryAdd(glyph.Text, new EncodedCharacter(code, glyph.Width, glyph.IsSpace || glyph.Text == " ", glyph.Text));
+        }
+
+        if (!IsComposite)
+        {
+            for (int code = 0; code < 256; code++) Add(((char)code).ToString(), CreateSimpleGlyph(code));
+            return result;
+        }
+
+        for (int code = 1; code <= 0xffff; code++)
+        {
+            string text = new([(char)(code >> 8), (char)(code & 0xff)]);
+            cmap!.ReadCode(text, 0, out int length);
+            if (length != 2) continue;
+            var glyph = CreateCompositeGlyph(code, 2);
+            // Otherwise the text is only a guess.
+            bool isKnown = Substitute is not null || !string.IsNullOrEmpty(toUnicode?.ToText(code)) || (Program as TrueTypeFont)?.FindCharacter(glyph.Glyph) > 0;
+            if (isKnown) Add(text, glyph);
+        }
+
+        return result;
+    }
+
     private ShownGlyph CreateCompositeGlyph(int code, int length)
     {
         int cid = cmap!.ToCid(code);
@@ -301,7 +359,7 @@ internal sealed class PdfFont
         {
             // Ask the font, and otherwise take the code for the character, as upstream does.
             if (Substitute is null && Program is TrueTypeFont font && font.FindCharacter(glyph) is > 0 and var character) text = ((char)character).ToString();
-            else if (toUnicode is null && code is >= 32 and < 0xd800) text = ((char)code).ToString();
+            else if (toUnicode is null && code is >= 32 and (< 0xd800 or >= 0xf900 and < 0xfffe)) text = ((char)code).ToString();
         }
 
         var (advance, x, y) = verticalMetrics.GetValueOrDefault(cid, (defaultVertical.Advance, width / 2, defaultVertical.Y));

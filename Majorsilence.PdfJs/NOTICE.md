@@ -15,6 +15,7 @@ It was ported from these versions:
 Changes: every source file with a Mozilla copyright notice was translated from JavaScript to C# and modified.
 Asynchronous loading was removed, files were merged or reorganised to suit .NET, drawing was written for SkiaSharp, and support for
 more kinds of JBIG2 segments was added. The tables in `Fonts/Data/*.txt` were generated from tables in pdf.js.
+ICC profiles are read by code written for this library, where pdf.js uses qcms.
 
 Parts of pdf.js come from other projects, also under the Apache License, Version 2.0:
 
@@ -32,6 +33,19 @@ These files come with pdf.js and are part of the compiled library. They keep the
 | Liberation Sans (unchanged) | 2010 Google Corporation, 2012 Red Hat, Inc. | SIL Open Font License 1.1 | `Fonts/Data/Standard/LICENSE_LIBERATION` | `licenses/fonts/LICENSE_LIBERATION` |
 
 The fonts are from pdf.js release v4.10.38.
+
+## Unicode data
+
+`Fonts/Data/decompositions.txt` was generated from the Unicode Character Database, and `Fonts/Data/bidi.txt` from tables in pdf.js that come
+from it as well. Copyright Unicode, Inc., under the Unicode License v3. The text is in `Fonts/Data/LICENSE_UNICODE`, which is
+`licenses/unicode/LICENSE_UNICODE` in the NuGet package.
+
+## Color profile
+
+`Graphics/Data/CGATS001Compat-v2-micro.icc` is part of the compiled library, unchanged. It converts CMYK colors, as in pdf.js. It comes from
+[Compact-ICC-Profiles](https://github.com/saucecontrol/Compact-ICC-Profiles), commit `bdd84663061bc4ae95ca70decff54f581e27f702`, and is
+dedicated to the public domain under CC0 1.0. The text is in `Graphics/Data/LICENSE_CGATS001`, which is `licenses/icc/LICENSE_CGATS001` in
+the NuGet package.
 
 ## Distributing an application
 

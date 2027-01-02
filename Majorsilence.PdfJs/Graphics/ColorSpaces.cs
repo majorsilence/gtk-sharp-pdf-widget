@@ -15,6 +15,8 @@
  * Ported from JavaScript to C# and modified; see NOTICE.md.
  */
 
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Majorsilence.PdfJs.Core;
 
@@ -28,6 +30,9 @@ internal abstract class ColorSpace(int components)
     public static readonly ColorSpace Gray = new DeviceGray();
     public static readonly ColorSpace Rgb = new DeviceRgb();
     public static readonly ColorSpace Cmyk = new DeviceCmyk();
+
+    // Reading a profile is slow, and content often sets the same color space over and over.
+    private static readonly ConditionalWeakTable<IObjectSource, ConcurrentDictionary<string, ColorSpace?>> Profiles = new();
 
     public int Components => components;
 
@@ -72,7 +77,7 @@ internal abstract class ColorSpace(int components)
             case "Lab" when Item(1) is Dict dict: return new Lab(dict);
             case "ICCBased" when Item(1) is BaseStream { Dict: { } dict }:
                 int count = dict.GetInt("N");
-                // Profiles are not applied: pdf.js also falls back to these when it has no ICC engine.
+                if (GetProfile(xref, (BaseStream)Item(1)!, count) is { } profiled) return profiled;
                 if (dict.Has("Alternate") && Sub(dict.Get("Alternate")) is var alternate && alternate.Components == count &&
                     alternate is not PatternSpace)
                 {
@@ -89,6 +94,24 @@ internal abstract class ColorSpace(int components)
             default:
                 return list.Count == 1 ? Sub(mode) : mode.Value is "DeviceRGB" or "RGB" or "DeviceCMYK" or "CMYK" ? Sub(mode) : Gray;
         }
+    }
+
+    private static ColorSpace? GetProfile(IObjectSource xref, BaseStream stream, int components)
+    {
+        ColorSpace? Load()
+        {
+            stream.Reset();
+            var profile = IccProfile.TryLoad(stream.GetBytes().ToArray());
+            return profile is null || profile.Components != components ? null : profile.IsSrgb ? Rgb : new IccBased(profile);
+        }
+
+        return stream.Dict!.ObjId is { } id ? Profiles.GetOrCreateValue(xref).GetOrAdd(id, _ => Load()) : Load();
+    }
+
+    private sealed class IccBased(IccProfile profile) : ColorSpace(profile.Components)
+    {
+        public override double[] InitialColor => Components == 4 ? [0, 0, 0, 1] : new double[Components];
+        public override void ToRgb(ReadOnlySpan<double> color, Span<byte> rgb) => profile.ToRgb(color, rgb);
     }
 
     private sealed class DeviceGray() : ColorSpace(1)
@@ -110,9 +133,24 @@ internal abstract class ColorSpace(int components)
     {
         public override double[] InitialColor => [0, 0, 0, 1];
 
-        // A polynomial that pdf.js fitted to samples of the US Web Coated (SWOP) color space.
+        private static readonly Lazy<IccProfile?> Profile = new(() =>
+        {
+            using var file = typeof(ColorSpace).Assembly.GetManifestResourceStream("Majorsilence.PdfJs.Data.cmyk.icc");
+            if (file is null) return null;
+            using var copy = new MemoryStream();
+            file.CopyTo(copy);
+            return IccProfile.TryLoad(copy.ToArray());
+        });
+
         public override void ToRgb(ReadOnlySpan<double> color, Span<byte> rgb)
         {
+            if (Profile.Value is { } profile)
+            {
+                profile.ToRgb(color, rgb);
+                return;
+            }
+
+            // A polynomial that pdf.js fitted to samples of the US Web Coated (SWOP) color space.
             double c = Math.Clamp(color[0], 0, 1), m = Math.Clamp(color[1], 0, 1);
             double y = Math.Clamp(color[2], 0, 1), k = Math.Clamp(color[3], 0, 1);
             rgb[0] = ToByte(255 +

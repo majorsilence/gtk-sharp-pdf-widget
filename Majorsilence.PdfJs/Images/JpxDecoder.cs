@@ -28,7 +28,7 @@ internal sealed class JpxDecoder
 
     private sealed class CodingStyle
     {
-        public bool UsesSop, UsesEph, ComponentTransform, ResetContexts, SegmentationSymbols, Reversible;
+        public bool UsesSop, UsesEph, ComponentTransform, ResetContexts, SegmentationSymbols, Reversible, Bypass, TerminatesEach, StripeCausal;
         public int Progression, Layers, Levels, BlockWidthLog2, BlockHeightLog2;
         public (int X, int Y)[]? Precincts;
 
@@ -48,11 +48,32 @@ internal sealed class JpxDecoder
         public float[] Samples = [];
     }
 
+    private sealed class Segment
+    {
+        public int Passes, MaxPasses;
+        public List<(int Start, int Length)> Data = [];
+    }
+
+    /// <summary>Packets whose order differs from the usual one.</summary>
+    private sealed record OrderChange(int FirstResolution, int FirstComponent, int EndLayer, int EndResolution, int EndComponent, int Progression);
+
     private sealed class CodeBlock
     {
         public int X0, Y0, X1, Y1, Column, Row, LengthBits = 3, ZeroPlanes, Passes;
         public bool Included;
-        public List<(int Start, int Length)> Data = [];
+        public List<Segment> Segments = [];
+
+        /// <summary>Gets the run of passes that the next one belongs to. Each run is coded by itself.</summary>
+        public Segment GetSegment(CodingStyle style)
+        {
+            if (Segments.Count > 0 && Segments[^1].Passes < Segments[^1].MaxPasses) return Segments[^1];
+            int max = style.TerminatesEach ? 1
+                : !style.Bypass ? int.MaxValue
+                : Segments.Count == 0 ? 10
+                : Segments[^1].MaxPasses == 2 ? 1 : 2;
+            Segments.Add(new Segment { MaxPasses = max });
+            return Segments[^1];
+        }
     }
 
     /// <summary>The blocks of one sub-band that belong to one precinct.</summary>
@@ -73,6 +94,7 @@ internal sealed class JpxDecoder
     {
         public int X0, Y0, X1, Y1, PrecinctsWide, PrecinctsHigh, PrecinctWidthLog2, PrecinctHeightLog2;
         public List<SubBand> Bands = [];
+        public CodingStyle Style = null!;
     }
 
     private sealed class TileComponent
@@ -89,6 +111,7 @@ internal sealed class JpxDecoder
         public CodingStyle? Style;
         public Quantization? Quantization;
         public readonly Dictionary<int, CodingStyle> ComponentStyles = new();
+        public readonly List<OrderChange> OrderChanges = [];
         public readonly Dictionary<int, Quantization> ComponentQuantizations = new();
         public TileComponent[]? Components;
         public IEnumerator<(Resolution Resolution, int Precinct, int Layer)>? Packets;
@@ -258,8 +281,17 @@ internal sealed class JpxDecoder
                         }
 
                         break;
-                    case 0xff5f:
-                        throw new NotSupportedException("JPEG 2000 progression order changes are not supported");
+                    case 0xff5f: // POC
+                        int wide = components.Count < 257 ? 1 : 2;
+                        int Number(int at) => wide == 1 ? data[at] : U16(at);
+                        for (; j + 5 + 2 * wide <= stop; j += 5 + 2 * wide)
+                        {
+                            int endComponent = Number(j + 4 + wide);
+                            target.OrderChanges.Add(new OrderChange(data[j], Number(j + 1), U16(j + 1 + wide), data[j + 3 + wide],
+                                endComponent == 0 ? int.MaxValue : endComponent, data[j + 4 + 2 * wide]));
+                        }
+
+                        break;
                 }
 
                 position += length;
@@ -315,7 +347,9 @@ internal sealed class JpxDecoder
         style.BlockWidthLog2 = (data[j + 1] & 15) + 2;
         style.BlockHeightLog2 = (data[j + 2] & 15) + 2;
         int flags = data[j + 3];
-        if ((flags & 0b1101) != 0) throw new NotSupportedException("JPEG 2000 coding options are not supported");
+        style.Bypass = (flags & 1) != 0;
+        style.TerminatesEach = (flags & 4) != 0;
+        style.StripeCausal = (flags & 8) != 0;
         style.ResetContexts = (flags & 2) != 0;
         style.SegmentationSymbols = (flags & 32) != 0;
         style.Reversible = data[j + 4] != 0;
@@ -377,7 +411,7 @@ internal sealed class JpxDecoder
         var r = new Resolution
         {
             X0 = CeilShift(t.X0, shift), Y0 = CeilShift(t.Y0, shift), X1 = CeilShift(t.X1, shift), Y1 = CeilShift(t.Y1, shift),
-            PrecinctWidthLog2 = precinctX, PrecinctHeightLog2 = precinctY
+            PrecinctWidthLog2 = precinctX, PrecinctHeightLog2 = precinctY, Style = t.Style
         };
         r.PrecinctsWide = r.X1 > r.X0 ? CeilShift(r.X1, precinctX) - (r.X0 >> precinctX) : 0;
         r.PrecinctsHigh = r.Y1 > r.Y0 ? CeilShift(r.Y1, precinctY) - (r.Y0 >> precinctY) : 0;
@@ -434,12 +468,36 @@ internal sealed class JpxDecoder
 
     private IEnumerable<(Resolution, int, int)> GetPackets(Tile tile, TileComponent[] prepared, CodingStyle style)
     {
+        var changes = tile.OrderChanges.Count > 0 ? tile.OrderChanges : defaults.OrderChanges;
+        if (changes.Count == 0)
+        {
+            foreach (var packet in GetPackets(tile, prepared, style.Progression, style.Layers, _ => true)) yield return packet;
+            yield break;
+        }
+
+        // Later parts of the tile can add to these, and no packet comes twice.
+        var seen = new HashSet<(Resolution, int, int)>();
+        for (int i = 0; i < changes.Count; i++)
+        {
+            var change = changes[i];
+            foreach (var packet in GetPackets(tile, prepared, change.Progression, Math.Min(style.Layers, change.EndLayer), p =>
+                         p.R >= change.FirstResolution && p.R < change.EndResolution && p.C >= change.FirstComponent && p.C < change.EndComponent))
+            {
+                if (seen.Add(packet)) yield return packet;
+            }
+        }
+    }
+
+    private IEnumerable<(Resolution, int, int)> GetPackets(Tile tile, TileComponent[] prepared, int progression, int layers,
+        Func<(int C, int R), bool> includes)
+    {
         // Each precinct, with its place in the image.
         var all = new List<(int C, int R, int K, long X, long Y, Resolution Resolution)>();
         for (int c = 0; c < prepared.Length; c++)
         {
             for (int r = 0; r < prepared[c].Resolutions.Length; r++)
             {
+                if (!includes((c, r))) continue;
                 var resolution = prepared[c].Resolutions[r];
                 int shift = prepared[c].Style.Levels - r;
                 for (int k = 0; k < resolution.PrecinctsWide * resolution.PrecinctsHigh; k++)
@@ -451,8 +509,7 @@ internal sealed class JpxDecoder
             }
         }
 
-        int layers = style.Layers;
-        switch (style.Progression)
+        switch (progression)
         {
             case 0:
                 var byResolution = all.OrderBy(p => p.R).ThenBy(p => p.C).ThenBy(p => p.K).ToList();
@@ -462,7 +519,7 @@ internal sealed class JpxDecoder
                     Enumerable.Range(0, layers).SelectMany(l => g.OrderBy(p => p.C).ThenBy(p => p.K).Select(p => (p.Resolution, p.K, l))));
         }
 
-        var ordered = style.Progression switch
+        var ordered = progression switch
         {
             2 => all.OrderBy(p => p.R).ThenBy(p => p.Y).ThenBy(p => p.X).ThenBy(p => p.C).ThenBy(p => p.K),
             3 => all.OrderBy(p => p.Y).ThenBy(p => p.X).ThenBy(p => p.C).ThenBy(p => p.R).ThenBy(p => p.K),
@@ -479,10 +536,14 @@ internal sealed class JpxDecoder
 
         public int Position { get; set; } = position;
 
+        /// <summary>Whether ones follow the end, rather than that being an error.</summary>
+        public bool PadsWithOnes { get; init; }
+
         public int ReadBit()
         {
             if (count == 0)
             {
+                if (Position >= end && PadsWithOnes) return 1;
                 if (Position >= end) throw new PdfFormatException("JPEG 2000 packet ends early");
                 buffer = data[Position++];
                 // A bit of zero is added after a byte of ones.
@@ -560,7 +621,7 @@ internal sealed class JpxDecoder
     {
         var reader = new BitReader(data, position, end);
         var style = tile.Style!;
-        var queue = new List<(CodeBlock Block, int Length)>();
+        var queue = new List<(Segment Segment, int Length)>();
         while (reader.Position < end && tile.Packets!.MoveNext())
         {
             var (resolution, precinct, layer) = tile.Packets.Current;
@@ -586,20 +647,26 @@ internal sealed class JpxDecoder
 
                         int passes = ReadPassCount(reader);
                         while (reader.ReadBit() != 0) block.LengthBits++;
-                        int bits = block.LengthBits + int.Log2(passes);
-                        if (bits > 31) throw new PdfFormatException("Invalid JPEG 2000 packet");
                         block.Passes += passes;
-                        queue.Add((block, reader.ReadBits(bits)));
+                        while (passes > 0)
+                        {
+                            var segment = block.GetSegment(resolution.Style);
+                            int count = Math.Min(passes, segment.MaxPasses - segment.Passes), bits = block.LengthBits + int.Log2(count);
+                            if (bits > 31) throw new PdfFormatException("Invalid JPEG 2000 packet");
+                            segment.Passes += count;
+                            passes -= count;
+                            queue.Add((segment, reader.ReadBits(bits)));
+                        }
                     }
                 }
             }
 
             reader.Align();
             if (style.UsesEph) reader.SkipMarker(0x92, 2);
-            foreach (var (block, length) in queue)
+            foreach (var (segment, length) in queue)
             {
                 int available = Math.Clamp(end - reader.Position, 0, length);
-                block.Data.Add((reader.Position, available));
+                segment.Data.Add((reader.Position, available));
                 reader.Position += length;
             }
         }
@@ -698,26 +765,31 @@ internal sealed class JpxDecoder
     private void DecodeBlock(CodeBlock block, SubBand band, bool interleave, Resolution r, float[] items, int stride, float delta, int planes, CodingStyle style)
     {
         int width = block.X1 - block.X0, height = block.Y1 - block.Y0;
-        var encoded = new byte[block.Data.Sum(d => d.Length)];
-        int position = 0;
-        foreach (var (start, length) in block.Data)
+        var model = new BitModel(width, height, band.HighX, band.HighY, block.ZeroPlanes, style.StripeCausal);
+        int pass = 0, type = 2;
+        foreach (var segment in block.Segments)
         {
-            data.AsSpan(start, length).CopyTo(encoded.AsSpan(position));
-            position += length;
-        }
-
-        var model = new BitModel(width, height, band.HighX, band.HighY, block.ZeroPlanes, new ArithmeticDecoder(encoded, 0, encoded.Length));
-        for (int pass = 0, type = 2; pass < block.Passes; pass++, type = (type + 1) % 3)
-        {
-            if (type == 0) model.RunSignificancePass();
-            else if (type == 1) model.RunRefinementPass();
-            else
+            var encoded = new byte[segment.Data.Sum(d => d.Length)];
+            int position = 0;
+            foreach (var (start, length) in segment.Data)
             {
-                model.RunCleanupPass();
-                if (style.SegmentationSymbols) model.CheckSegmentationSymbol();
+                data.AsSpan(start, length).CopyTo(encoded.AsSpan(position));
+                position += length;
             }
 
-            if (style.ResetContexts) model.Reset();
+            model.Start(encoded, style.Bypass && pass >= 10 && type != 2);
+            for (int i = 0; i < segment.Passes; i++, pass++, type = (type + 1) % 3)
+            {
+                if (type == 0) model.RunSignificancePass();
+                else if (type == 1) model.RunRefinementPass();
+                else
+                {
+                    model.RunCleanupPass();
+                    if (style.SegmentationSymbols) model.CheckSegmentationSymbol();
+                }
+
+                if (style.ResetContexts) model.Reset();
+            }
         }
 
         for (int y = 0, i = 0; y < height; y++)
@@ -762,11 +834,13 @@ internal sealed class JpxDecoder
 
         private readonly int width, height;
         private readonly byte[] labels, neighbours, flags, contexts = new byte[19];
-        private readonly ArithmeticDecoder decoder;
+        private readonly bool causal;
+        private ArithmeticDecoder decoder = null!;
+        private BitReader? raw;
 
-        public BitModel(int width, int height, bool highX, bool highY, int zeroPlanes, ArithmeticDecoder decoder)
+        public BitModel(int width, int height, bool highX, bool highY, int zeroPlanes, bool causal)
         {
-            (this.width, this.height, this.decoder) = (width, height, decoder);
+            (this.width, this.height, this.causal) = (width, height, causal);
             labels = highX ? highY ? HighBothContexts : HighXContexts : LowContexts;
             int count = width * height;
             neighbours = new byte[count];
@@ -777,6 +851,17 @@ internal sealed class JpxDecoder
             BitsDecoded.AsSpan().Fill((byte)zeroPlanes);
             Reset();
         }
+
+        /// <summary>Goes on with other data.</summary>
+        /// <param name="encoded">The data.</param>
+        /// <param name="isRaw">Whether the bits were stored as they are.</param>
+        public void Start(byte[] encoded, bool isRaw)
+        {
+            raw = isRaw ? new BitReader(encoded, 0, encoded.Length) { PadsWithOnes = true } : null;
+            if (!isRaw) decoder = new ArithmeticDecoder(encoded, 0, encoded.Length);
+        }
+
+        private int ReadBit(int context) => raw is not null ? raw.ReadBit() : decoder.ReadBit(contexts, context);
 
         public byte[] Signs { get; }
         public int[] Magnitudes { get; }
@@ -797,7 +882,7 @@ internal sealed class JpxDecoder
             Magnitudes[index] = 1;
             flags[index] |= FirstRefinement;
             bool left = column > 0, right = column + 1 < width;
-            foreach (int i in (ReadOnlySpan<int>)[row > 0 ? index - width : -1, row + 1 < height ? index + width : -1])
+            foreach (int i in (ReadOnlySpan<int>)[row > 0 && !(causal && row % 4 == 0) ? index - width : -1, row + 1 < height ? index + width : -1])
             {
                 if (i < 0) continue;
                 if (left) neighbours[i - 1] += 0x10;
@@ -811,9 +896,10 @@ internal sealed class JpxDecoder
 
         private int ReadSign(int row, int column, int index)
         {
+            if (raw is not null) return raw.ReadBit();
             int Sign(bool exists, int i) => exists && Magnitudes[i] != 0 ? 1 - 2 * Signs[i] : 0;
             int horizontal = Math.Clamp(Sign(column > 0, index - 1) + Sign(column + 1 < width, index + 1), -1, 1);
-            int vertical = Math.Clamp(Sign(row > 0, index - width) + Sign(row + 1 < height, index + width), -1, 1);
+            int vertical = Math.Clamp(Sign(row > 0, index - width) + Sign(row + 1 < height && !(causal && row % 4 == 3), index + width), -1, 1);
             int contribution = 3 * horizontal + vertical;
             return contribution >= 0 ? decoder.ReadBit(contexts, 9 + contribution) : decoder.ReadBit(contexts, 9 - contribution) ^ 1;
         }
@@ -829,7 +915,7 @@ internal sealed class JpxDecoder
                     {
                         flags[index] &= unchecked((byte)~Processed);
                         if (Magnitudes[index] != 0 || neighbours[index] == 0) continue;
-                        if (decoder.ReadBit(contexts, labels[neighbours[index]]) != 0) SetSignificant(row, column, index);
+                        if (ReadBit(labels[neighbours[index]]) != 0) SetSignificant(row, column, index);
                         BitsDecoded[index]++;
                         flags[index] |= Processed;
                     }
@@ -854,7 +940,7 @@ internal sealed class JpxDecoder
                             context = neighbours[index] == 0 ? 14 : 15;
                         }
 
-                        Magnitudes[index] = (Magnitudes[index] << 1) | decoder.ReadBit(contexts, context);
+                        Magnitudes[index] = (Magnitudes[index] << 1) | ReadBit(context);
                         BitsDecoded[index]++;
                         flags[index] |= Processed;
                     }
@@ -890,7 +976,7 @@ internal sealed class JpxDecoder
                     for (int index = row * width + column; row < bottom; row++, index += width)
                     {
                         if (Magnitudes[index] != 0 || (flags[index] & Processed) != 0) continue;
-                        if (decoder.ReadBit(contexts, labels[neighbours[index]]) != 0) SetSignificant(row, column, index);
+                        if (ReadBit(labels[neighbours[index]]) != 0) SetSignificant(row, column, index);
                         BitsDecoded[index]++;
                     }
                 }

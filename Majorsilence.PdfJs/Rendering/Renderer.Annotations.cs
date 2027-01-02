@@ -16,6 +16,7 @@
  */
 
 using Majorsilence.PdfJs.Core;
+using Majorsilence.PdfJs.Forms;
 using Majorsilence.PdfJs.Graphics;
 using SkiaSharp;
 
@@ -50,6 +51,7 @@ internal sealed partial class Renderer
 
         using var builder = new SKPathBuilder();
         bool filled = false;
+        float[] dash = [];
         void AddLines(List<SKPoint> points, bool close)
         {
             if (points.Count < 2) return;
@@ -113,6 +115,16 @@ internal sealed partial class Renderer
                 foreach (var stroke in annotation.GetArray("InkList") ?? [])
                     if (XRef.FetchIfRef(stroke) is List<object?> list) AddLines(ToPoints(Numbers(list, list.Count)), false);
                 break;
+            case "Link":
+                // The line is inside the rectangle, and only there if it has a color.
+                var line = AnnotationBorder.Read(annotation);
+                width = line.Width;
+                if (width <= 0 || color is null) return;
+                if (line.Kind == 'D') dash = [.. line.Dash.Select(d => (float)d), .. line.Dash.Length % 2 == 0 ? [] : line.Dash.Select(d => (float)d)];
+                rect.Inflate((float)-width / 2, (float)-width / 2);
+                if (line.Kind == 'U') AddLines([new(rect.Left, rect.Top), new(rect.Right, rect.Top)], false);
+                else builder.AddRect(rect);
+                break;
             default:
                 return;
         }
@@ -130,6 +142,7 @@ internal sealed partial class Renderer
         paint.Color = outline.WithAlpha(alpha);
         paint.Style = SKPaintStyle.Stroke;
         paint.StrokeWidth = (float)width;
+        if (dash.Any(d => d > 0)) paint.PathEffect = SKPathEffect.CreateDash(dash, 0);
         canvas.DrawPath(shape, paint);
     }
 }

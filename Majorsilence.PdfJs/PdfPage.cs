@@ -5,18 +5,20 @@ using SkiaSharp;
 namespace Majorsilence.PdfJs;
 
 /// <summary>A page of a document.</summary>
-public sealed class PdfPage
+public sealed partial class PdfPage
 {
     private const int MaxDimension = 32767;
 
     private readonly PdfDocument document;
     private readonly Dict dict;
     private readonly SKRect box;
+    private readonly float unit;
     private List<TextCharacter>? characters;
     private PdfPageLayout? layout;
 
-    internal PdfPage(PdfDocument document, Dict dict)
+    internal PdfPage(PdfDocument document, Dict dict, int index)
     {
+        Index = index;
         this.document = document;
         this.dict = dict;
         var media = GetBox("MediaBox") ?? new SKRect(0, 0, 612, 792);
@@ -30,8 +32,10 @@ public sealed class PdfPage
         int rotation = (int)dict.GetNumber("Rotate") % 360;
         Rotation = rotation % 90 == 0 ? (rotation + 360) % 360 : 0;
         bool sideways = Rotation is 90 or 270;
-        Width = sideways ? box.Height : box.Width;
-        Height = sideways ? box.Width : box.Height;
+        // Large pages can be measured in units of more than a point.
+        unit = dict.GetNumber("UserUnit", 1) is > 0 and <= 75000 and var size ? (float)size : 1;
+        Width = (sideways ? box.Height : box.Width) * (double)unit;
+        Height = (sideways ? box.Width : box.Height) * (double)unit;
     }
 
     /// <summary>The width in points, as the page is displayed.</summary>
@@ -60,7 +64,7 @@ public sealed class PdfPage
             270 => new SKMatrix(0, -1, box.Bottom, -1, 0, box.Right, 0, 0, 1),
             _ => new SKMatrix(1, 0, -box.Left, 0, -1, box.Bottom, 0, 0, 1)
         };
-        return SKMatrix.Concat(SKMatrix.CreateScale(scaleX, scaleY), turn);
+        return SKMatrix.Concat(SKMatrix.CreateScale(scaleX * unit, scaleY * unit), turn);
     }
 
     /// <summary>Draws the page and its annotations on a white background.</summary>
@@ -90,6 +94,98 @@ public sealed class PdfPage
         return bitmap;
     }
 
+    internal PdfDestination CreateDestination(int index, PdfDestinationFit fit, double? x, double? y, double? right, double? bottom, double? zoom)
+    {
+        var matrix = GetMatrix(1, 1);
+        if (fit == PdfDestinationFit.Rectangle)
+        {
+            var area = matrix.MapRect(new SKRect((float)x!, (float)bottom!, (float)right!, (float)y!).Standardized);
+            return new PdfDestination(index, fit, area.Left, area.Top, area.Width, area.Height, null);
+        }
+
+        // What is not given is found from the corner of the page that is at the top left.
+        var point = matrix.MapPoint((float)(x ?? 0), (float)(y ?? 0));
+        bool sideways = Rotation is 90 or 270;
+        var (hasLeft, hasTop) = sideways ? (y is not null, x is not null) : (x is not null, y is not null);
+        double Limit(float value, double size) => Math.Clamp(value, 0, size);
+        return new PdfDestination(index, fit, hasLeft ? Limit(point.X, Width) : null, hasTop ? Limit(point.Y, Height) : null, null, null, zoom);
+    }
+
+    internal IEnumerable<Dict> ReadAnnotations()
+    {
+        var list = dict.Get("Annots") as List<object?> ?? [];
+        foreach (var item in list.ToArray())
+        {
+            Dict? annotation = null;
+            try
+            {
+                annotation = document.Context.XRef.FetchIfRef(item) as Dict;
+            }
+            catch (Exception ex) when (XRef.IsRecoverable(ex))
+            {
+                // Leave it out.
+            }
+
+            if (annotation is not null) yield return annotation;
+        }
+    }
+
+    private static PdfRectangle ToRectangle(SKRect r) => new(r.Left, r.Top, r.Width, r.Height);
+
+    internal SKRect? GetBounds(Dict annotation) => annotation.TryGetNumbers("Rect", 4, out var r)
+        ? GetMatrix(1, 1).MapRect(new SKRect((float)r[0], (float)r[1], (float)r[2], (float)r[3]).Standardized) : null;
+
+    private const int Hidden = 2;
+
+    /// <summary>Gets the links on the page, from the bottom one to the top one.</summary>
+    public IReadOnlyList<PdfLink> GetLinks()
+    {
+        lock (document.Lock)
+        {
+            ObjectDisposedException.ThrowIf(document.IsDisposed, document);
+            var links = new List<PdfLink>();
+            foreach (var annotation in ReadAnnotations())
+            {
+                try
+                {
+                    if (annotation.GetName("Subtype") != "Link" || (annotation.GetInt("F") & Hidden) != 0 || GetBounds(annotation) is not { } bounds) continue;
+                    if (document.Catalog.ReadTarget(annotation) is not { } target) continue;
+                    var areas = new List<PdfRectangle>();
+                    var quads = annotation.GetArray("QuadPoints");
+                    for (int i = 0; quads is not null && i + 7 < quads.Count; i += 8)
+                    {
+                        var corners = Enumerable.Range(0, 4).Select(c => GetMatrix(1, 1).MapPoint(
+                            (float)Primitives.ToNumber(quads[i + c * 2]), (float)Primitives.ToNumber(quads[i + c * 2 + 1]))).ToList();
+                        var area = new SKRect(corners.Min(c => c.X), corners.Min(c => c.Y), corners.Max(c => c.X), corners.Max(c => c.Y));
+                        // Those that lie outside are to be ignored.
+                        if (SKRect.Inflate(bounds, 1, 1).Contains(area)) areas.Add(ToRectangle(area));
+                    }
+
+                    links.Add(new PdfLink(ToRectangle(bounds), areas.Count > 0 ? areas : [ToRectangle(bounds)], target));
+                }
+                catch (Exception ex) when (Renderer.IsContentError(ex))
+                {
+                    // Leave it out.
+                }
+            }
+
+            return links;
+        }
+    }
+
+    /// <summary>Gets the files that are attached to places on the page.</summary>
+    public IReadOnlyList<(PdfRectangle Bounds, PdfAttachment File)> GetAttachments()
+    {
+        lock (document.Lock)
+        {
+            ObjectDisposedException.ThrowIf(document.IsDisposed, document);
+            return ReadAnnotations().Select(a => (GetBounds(a), document.Catalog.ReadAttachment(a)))
+                .Where(a => a is ({ }, { })).Select(a => (ToRectangle(a.Item1!.Value), a.Item2!)).ToList();
+        }
+    }
+
+    internal void ForgetText() => (characters, layout) = (null, null);
+
     /// <summary>Gets where the text and images are, for selecting them.</summary>
     public PdfPageLayout GetLayout()
     {
@@ -109,6 +205,8 @@ public sealed class PdfPage
             using var canvas = new SKNoDrawCanvas(width, height);
             canvas.SetMatrix(GetMatrix(1, 1));
             using (var renderer = new Renderer(document.Context, canvas, width, height, found) { Images = images }) renderer.DrawPage(dict);
+            TextExtractor.RemoveRepeats(found);
+            TextExtractor.PutInReadingOrder(found);
             layout = new PdfPageLayout(document, found, images);
             return characters = found;
         }

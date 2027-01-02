@@ -45,6 +45,8 @@ internal sealed partial class Renderer
         int mode = state.TextMode & 3;
         bool fill = mode is 0 or 2, stroke = mode is 1 or 2, clip = (state.TextMode & 4) != 0;
         bool draws = !Skips && (fill || stroke) && !canvas.IsClipEmpty;
+        // Text is one object, even in a knockout group.
+        var element = draws ? BeginElement(fill ? state.FillAlpha : state.StrokeAlpha) : null;
         bool began = draws && !font.IsType3 && BeginObject();
         using var fillPaint = draws && fill && !font.IsType3 ? CreatePaint(false, began) : null;
         using var strokePaint = draws && stroke && !font.IsType3 ? CreatePaint(true, began) : null;
@@ -92,6 +94,7 @@ internal sealed partial class Renderer
         finally
         {
             EndObject(began);
+            EndElement(element);
         }
     }
 
@@ -169,6 +172,6 @@ internal sealed partial class Renderer
         }
 
         var up = full.MapVector(0, 1);
-        text!.Add(new TextCharacter(glyph.Text, start, end, full.MapRect(box), up.Length));
+        text!.Add(new TextCharacter(glyph.Text, start, end, full.MapRect(box), up.Length) { Content = content });
     }
 }

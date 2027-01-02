@@ -17,6 +17,7 @@
 
 using Majorsilence.PdfJs.Core;
 using Majorsilence.PdfJs.Fonts;
+using Majorsilence.PdfJs.Forms;
 using Majorsilence.PdfJs.Graphics;
 using Majorsilence.PdfJs.Images;
 using SkiaSharp;
@@ -31,11 +32,15 @@ internal sealed partial class Renderer : IDisposable
     private const int MaxTileSize = 3000;
 
     private readonly RenderContext context;
-    private readonly SKCanvas canvas;
+    private SKCanvas canvas;
     private readonly int width, height;
     private readonly List<TextCharacter>? text;
     private readonly Stack<GraphicsState> saved = new();
-    private readonly Stack<bool> markedContent = new();
+    private readonly Stack<(bool Visible, (string? Stream, int Id)? Outer)> markedContent = new();
+
+    // The number that the structure tree knows what is being drawn by, which only counts within its form.
+    private (string? Stream, int Id)? content;
+    private string? contentStream;
     private readonly Dictionary<(object, SKColor, int, int), SKImage?> tiles = new();
     private readonly int depthOffset;
 
@@ -49,6 +54,8 @@ internal sealed partial class Renderer : IDisposable
     private SKMatrix textMatrix = SKMatrix.Identity, lineMatrix = SKMatrix.Identity;
     private int depth, hidden;
     private bool opaque;
+    private int layers;
+    private KnockoutGroup? knockout;
 
     /// <param name="context">What the document's pages share.</param>
     /// <param name="canvas">What to draw on. Its matrix takes the content's coordinates to pixels.</param>
@@ -137,8 +144,19 @@ internal sealed partial class Renderer : IDisposable
         if ((annotation.GetInt("F") & (hiddenFlag | noView)) != 0 || annotation.GetName("Subtype") == "Popup") return;
         if (!context.Layers.IsVisible(annotation.GetRaw("OC"))) return;
         var appearance = annotation.GetDict("AP")?.Get("N");
-        if (appearance is Dict states) appearance = annotation.GetName("AS") is { } name ? states.Get(name) : null;
-        if (appearance is null && annotation.GetDict("AP") is null)
+        bool isField = annotation.GetName("Subtype") == "Widget";
+        if (appearance is Dict states)
+        {
+            string? name = annotation.GetName("AS");
+            if (name is null && isField && new FormField(XRef, annotation, null) is { IsOn: var on } field) name = on ? field.OnState : "Off";
+            appearance = name is null ? null : states.Get(name);
+        }
+
+        // Signatures, and buttons that have an appearance, are left as they are.
+        if (isField && (annotation.GetDict("AP")?.Get("N") is null || (context.NeedsAppearances && context.CanRedraw(annotation))))
+            appearance = context.GetFieldAppearance(annotation);
+        if (appearance is null && annotation.GetDict("AP") is null && annotation.GetName("Subtype") == "FreeText") appearance = context.GetTextAppearance(annotation);
+        if (appearance is null && !isField && annotation.GetDict("AP") is null)
         {
             DrawPlainAnnotation(annotation);
             return;
@@ -380,7 +398,7 @@ internal sealed partial class Renderer : IDisposable
                 state.FontSize = N(1);
                 state.Font = operands[0] is Name fontName && Resource(resources, "Font", fontName) is Dict font
                     ? context.GetFont(font)
-                    : context.GetFont(DefaultFont);
+                    : context.GetFont(context.GetStandardFont("Helvetica"));
                 break;
             case "Td": MoveText(N(0), N(1)); break;
             case "TD":
@@ -418,12 +436,13 @@ internal sealed partial class Renderer : IDisposable
 
             // Marked content
             case "BMC":
-                markedContent.Push(true);
+                markedContent.Push((true, content));
                 break;
             case "BDC":
                 object? group = operands[1] is Name property ? resources.GetDict("Properties")?.GetRaw(property.Value) : operands[1];
                 bool visible = !Primitives.IsName(operands[0], "OC") || context.Layers.IsVisible(group);
-                markedContent.Push(visible);
+                markedContent.Push((visible, content));
+                if ((group is Ref list ? context.XRef.Fetch(list) : group) is Dict marks && marks.Get("MCID") is int number) content = (contentStream, number);
                 if (!visible) hidden++;
                 break;
             case "EMC":
@@ -432,22 +451,11 @@ internal sealed partial class Renderer : IDisposable
         }
     }
 
-    private Dict? defaultFont;
-    private Dict DefaultFont
-    {
-        get
-        {
-            if (defaultFont is not null) return defaultFont;
-            defaultFont = new Dict(XRef);
-            defaultFont.Set("Subtype", new Name("Type1"));
-            defaultFont.Set("BaseFont", new Name("Helvetica"));
-            return defaultFont;
-        }
-    }
-
     private void EndMarkedContent()
     {
-        if (markedContent.TryPop(out bool visible) && !visible) hidden--;
+        if (!markedContent.TryPop(out var mark)) return;
+        if (!mark.Visible) hidden--;
+        content = mark.Outer;
     }
 
     private static object? Resource(Dict resources, string category, Name name) => resources.GetDict(category)?.Get(name.Value);
@@ -661,6 +669,7 @@ internal sealed partial class Renderer : IDisposable
 
         using var paint = new SKPaint { BlendMode = state.Blend };
         canvas.SaveLayer(paint);
+        layers++;
         return true;
     }
 
@@ -673,6 +682,7 @@ internal sealed partial class Renderer : IDisposable
         canvas.DrawImage(mask.Image, mask.Bounds.Left, mask.Bounds.Top, SKSamplingOptions.Default, paint);
         canvas.Restore();
         canvas.Restore();
+        layers--;
     }
 
     /// <summary>Creates the paint for the current color or pattern, or null if it paints nothing.</summary>
@@ -794,21 +804,16 @@ internal sealed partial class Renderer : IDisposable
         pendingClip = null;
         if (!Skips && (fill is not null || stroke) && !shape.IsEmpty && !canvas.IsClipEmpty)
         {
-            bool began = BeginObject();
-            if (fill is { } rule)
+            if (knockout is not null && fill is not null && stroke)
             {
-                shape.FillType = rule;
-                using var paint = CreatePaint(false, began);
-                if (paint is not null) canvas.DrawPath(shape, paint);
+                // Each of the two replaces what is below it.
+                PaintShape(shape, fill, false);
+                PaintShape(shape, null, true);
             }
-
-            if (stroke)
+            else
             {
-                using var paint = CreatePaint(true, began);
-                if (paint is not null) canvas.DrawPath(shape, paint);
+                PaintShape(shape, fill, stroke);
             }
-
-            EndObject(began);
         }
 
         if (clip is not { } clipRule) return;
@@ -816,8 +821,30 @@ internal sealed partial class Renderer : IDisposable
         canvas.ClipPath(shape, SKClipOperation.Intersect, true);
     }
 
+    private void PaintShape(SKPath shape, SKPathFillType? fill, bool stroke)
+    {
+        var element = BeginElement(fill is null ? state.StrokeAlpha : state.FillAlpha);
+        bool began = BeginObject();
+        if (fill is { } rule)
+        {
+            shape.FillType = rule;
+            using var paint = CreatePaint(false, began);
+            if (paint is not null) canvas.DrawPath(shape, paint);
+        }
+
+        if (stroke)
+        {
+            using var paint = CreatePaint(true, began);
+            if (paint is not null) canvas.DrawPath(shape, paint);
+        }
+
+        EndObject(began);
+        EndElement(element);
+    }
+
     private void DrawShading(object? shading, Dict resources)
     {
+        var element = BeginElement(state.FillAlpha);
         bool began = BeginObject();
         using var shader = Try(() => Shading.Create(XRef, shading, resources, SKMatrix.Identity, false));
         if (shader is not null)
@@ -831,6 +858,7 @@ internal sealed partial class Renderer : IDisposable
         }
 
         EndObject(began);
+        EndElement(element);
     }
 
     private void DrawXObject(BaseStream stream, Dict resources)
@@ -855,6 +883,10 @@ internal sealed partial class Renderer : IDisposable
         Save();
         var outerBase = baseMatrix;
         bool began = false, layer = false, wasOpaque = opaque;
+        var outerKnockout = knockout;
+        var outerStream = contentStream;
+        contentStream = dict.ObjId;
+        KnockoutElement? element = null;
         try
         {
             if (dict.TryGetNumbers("Matrix", 6, out var matrix)) canvas.Concat(ToMatrix(matrix));
@@ -865,8 +897,9 @@ internal sealed partial class Renderer : IDisposable
             if (!Skips && !asMask && (asGroup || group?.GetName("S") == "Transparency"))
             {
                 // A group that is not isolated blends with what is below it, so it can be drawn directly if nothing applies to it as a whole.
-                bool isolated = group?.Get("I") is true;
-                if (isolated || asGroup || state.FillAlpha < 1 || state.Blend != SKBlendMode.SrcOver || state.Mask is not null)
+                bool isolated = group?.Get("I") is true, knocksOut = group?.Get("K") is true;
+                element = BeginElement(state.FillAlpha);
+                if (knocksOut || knockout is not null || isolated || asGroup || state.FillAlpha < 1 || state.Blend != SKBlendMode.SrcOver || state.Mask is not null)
                 {
                     began = BeginObject();
                     using var paint = new SKPaint
@@ -875,10 +908,12 @@ internal sealed partial class Renderer : IDisposable
                         BlendMode = began ? SKBlendMode.SrcOver : state.Blend
                     };
                     // Where there is a solid backdrop, starting with a copy of it makes blending in the group see what is below.
-                    bool copies = opaque && !began && !isolated && !asGroup && state.Blend == SKBlendMode.SrcOver;
+                    bool copies = opaque && !began && !isolated && !asGroup && !knocksOut && knockout is null && state.Blend == SKBlendMode.SrcOver;
+                    knockout = !knocksOut ? null : new KnockoutGroup(isolated || !opaque ? null : SnapshotBackdrop());
                     canvas.SaveLayer(new SKCanvasSaveLayerRec { Paint = paint, Flags = copies ? SKCanvasSaveLayerRecFlags.InitializeWithPrevious : SKCanvasSaveLayerRecFlags.None });
                     opaque = copies;
                     layer = true;
+                    layers++;
                 }
 
                 Save();
@@ -892,9 +927,22 @@ internal sealed partial class Renderer : IDisposable
         }
         finally
         {
+            contentStream = outerStream;
             Restore(floor + 1);
-            if (layer) canvas.Restore();
+            if (layer)
+            {
+                canvas.Restore();
+                layers--;
+            }
+
+            if (knockout != outerKnockout)
+            {
+                knockout?.Backdrop?.Dispose();
+                knockout = outerKnockout;
+            }
+
             EndObject(began);
+            EndElement(element);
             baseMatrix = outerBase;
             opaque = wasOpaque;
             Restore(floor);
@@ -927,6 +975,7 @@ internal sealed partial class Renderer : IDisposable
         var image = cache ? context.GetImage(stream, Decode) : Decode();
         try
         {
+            var element = BeginElement(state.FillAlpha);
             bool began = BeginObject();
             canvas.Save();
             // Images fill the unit square, with the first row at the top.
@@ -952,6 +1001,7 @@ internal sealed partial class Renderer : IDisposable
 
             canvas.Restore();
             EndObject(began);
+            EndElement(element);
         }
         finally
         {

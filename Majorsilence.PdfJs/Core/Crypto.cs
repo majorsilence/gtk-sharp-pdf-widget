@@ -267,6 +267,32 @@ internal sealed class CipherFactory
         return result;
     }
 
+    private static byte[] EncryptAes(byte[] key, ReadOnlySpan<byte> data)
+    {
+        using var aes = Aes.Create();
+        aes.Key = key;
+        var iv = RandomNumberGenerator.GetBytes(16);
+        return [.. iv, .. aes.EncryptCbc(data, iv, PaddingMode.PKCS7)];
+    }
+
+    /// <summary>Encrypts data that belongs to an object, using the named crypt filter.</summary>
+    public byte[] Encrypt(ReadOnlySpan<byte> data, int num, int gen, string filter)
+    {
+        // This cipher is its own opposite.
+        if (algorithm < 4) return Rc4(ObjectKey(num, gen, false), data);
+
+        string? method = cryptFilters?.GetDict(filter)?.GetName("CFM");
+        if (method is null or "None") return data.ToArray();
+        if (key is null) throw new PdfPasswordException("The PDF needs a password.");
+        if (algorithm == 5 || method == "AESV3") return EncryptAes(key, data);
+        return method switch
+        {
+            "V2" => Rc4(ObjectKey(num, gen, false), data),
+            "AESV2" => EncryptAes(ObjectKey(num, gen, true), data),
+            _ => throw new PdfFormatException("Unknown crypto method")
+        };
+    }
+
     private byte[] ObjectKey(int num, int gen, bool aes)
     {
         byte[] data =
@@ -301,6 +327,11 @@ internal sealed class CipherTransform(CipherFactory factory, int num, int gen)
 {
     public string DecryptString(string value) =>
         Encoding.Latin1.GetString(factory.Decrypt(Encoding.Latin1.GetBytes(value), num, gen, factory.StringFilter));
+
+    public string EncryptString(string value) =>
+        Encoding.Latin1.GetString(factory.Encrypt(Encoding.Latin1.GetBytes(value), num, gen, factory.StringFilter));
+
+    public byte[] EncryptStream(byte[] data) => factory.Encrypt(data, num, gen, factory.StreamFilter);
 
     public BaseStream CreateStream(BaseStream source, int lengthHint, string? filter = null)
     {

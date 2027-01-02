@@ -7,7 +7,7 @@ namespace Majorsilence.PdfJs;
 /// Where a page's text and images are, for selecting them. Coordinates are points from the top left of the page as it is displayed.
 /// A position in the text is between two characters: 0 is before the first, and <see cref="Length"/> is after the last.
 /// </summary>
-public sealed class PdfPageLayout
+public sealed partial class PdfPageLayout
 {
     // A wider gap than this many times the text size, such as between columns, separates pieces of a line.
     private const float PieceGap = 1.5f;
@@ -44,6 +44,9 @@ public sealed class PdfPageLayout
     {
         if (separators[index] == '\n') return true;
         var (last, next) = (characters[index - 1], characters[index]);
+        // Text that turns around is not in order along the line.
+        var (one, other) = (last.End - last.Start, next.End - next.Start);
+        if (one.X * other.X + one.Y * other.Y < 0) return true;
         return SKPoint.Distance(last.End, next.Start) > Math.Max(last.Size, next.Size) * PieceGap;
     }
 

@@ -57,7 +57,7 @@ internal static class FontData
     private static System.IO.Stream? Open(string name) =>
         Assembly.GetExecutingAssembly().GetManifestResourceStream("Majorsilence.PdfJs.Data." + name);
 
-    private static IEnumerable<string> ReadLines(string name)
+    public static IEnumerable<string> ReadLines(string name)
     {
         using var reader = new StreamReader(Open(name) ?? throw new InvalidOperationException($"Missing resource {name}"));
         while (reader.ReadLine() is { } line)

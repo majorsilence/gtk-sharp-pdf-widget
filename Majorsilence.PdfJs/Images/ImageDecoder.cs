@@ -120,7 +120,16 @@ internal static class ImageDecoder
         else if (dict.GetInt("SMaskInData") != 0 && raw.Alpha is not null)
         {
             opaque = false;
-            for (int i = 0; i < raw.Alpha.Length; i++) pixels[i * 4 + 3] = raw.Alpha[i];
+            bool premultiplied = dict.GetInt("SMaskInData") == 2;
+            Span<byte> matte = stackalloc byte[3];
+            matte.Clear();
+            if (premultiplied && dict.TryGetNumbers("Matte", space.Components, out var backdrop)) space.ToRgb(backdrop, matte);
+            for (int i = 0; i < raw.Alpha.Length; i++)
+            {
+                int alpha = pixels[i * 4 + 3] = raw.Alpha[i];
+                if (!premultiplied || alpha is 0 or 255) continue;
+                for (int c = 0; c < 3; c++) pixels[i * 4 + c] = (byte)Math.Clamp(matte[c] + Math.Round((pixels[i * 4 + c] - matte[c]) * 255.0 / alpha), 0, 255);
+            }
         }
         else if (mask is BaseStream { Dict: not null } stencil && stencil.Dict.Get("IM", "ImageMask") is true)
         {

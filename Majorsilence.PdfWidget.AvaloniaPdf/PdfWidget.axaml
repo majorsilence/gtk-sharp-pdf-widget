@@ -12,6 +12,8 @@
             <Button Name="ZoomInButton" Content="+"/>
             <Button Name="PreviousButton" Content="&lt;"/>
             <Button Name="NextButton" Content="&gt;"/>
+            <TextBox Name="FindBox" Width="140" PlaceholderText="Find" VerticalAlignment="Center"/>
+            <Button Name="SaveButton" Content="Save"/>
             <TextBlock Name="PageInfo" VerticalAlignment="Center"/>
         </StackPanel>
 

@@ -9,6 +9,9 @@ namespace Majorsilence.PdfWidget.GtkPdf
     {
         private PdfDocument pdf;
         private PdfSelection selection;
+        private PdfActions actions;
+        private Gtk.Popover editor;
+        private readonly Gtk.SearchEntry FindEntry;
         private readonly System.Collections.Generic.List<Gtk.EventBox> pageBoxes = new();
 
         private int pageIndex = 0;
@@ -131,6 +134,13 @@ namespace Majorsilence.PdfWidget.GtkPdf
             this.PageCountLabel.Name = "PageCountLabel";
             this.hbox1.PackStart(this.PageCountLabel, false, false, 0);
 
+            // FindEntry
+            this.FindEntry = new Gtk.SearchEntry();
+            this.FindEntry.Name = "FindEntry";
+            this.FindEntry.PlaceholderText = "Find";
+            this.FindEntry.KeyPressEvent += OnFindKeyPress;
+            this.hbox1.PackStart(this.FindEntry, false, false, 0);
+
             this.vbox1.PackStart(this.hbox1, false, false, 0);
 
             // ScrolledWindow
@@ -195,6 +205,215 @@ namespace Majorsilence.PdfWidget.GtkPdf
         {
             // Implement the logic to zoom out
             ZoomOut();
+        }
+
+        /// <summary>The loaded document, or null. Changes to its form fields and annotations show at once.</summary>
+        public PdfDocument Document => pdf;
+
+        /// <summary>Raised when a link that leads out of the document is clicked. Web and mail addresses are opened unless this is handled.</summary>
+        public event EventHandler<PdfLinkEventArgs> LinkClicked;
+
+        /// <summary>Selects the next place where some text is, and shows it.</summary>
+        /// <param name="text">What to look for.</param>
+        /// <param name="options">How to look for it.</param>
+        /// <param name="backwards">Whether to look for the place before instead.</param>
+        /// <returns>Whether it was found.</returns>
+        public Task<bool> FindAsync(string text, PdfFindOptions options = PdfFindOptions.None, bool backwards = false)
+        {
+            var result = new TaskCompletionSource<bool>();
+            if (actions == null)
+            {
+                result.SetResult(false);
+                return result.Task;
+            }
+
+            var document = pdf;
+            actions.FindAsync(text, options, backwards, (int)CurrentPage.Value).ContinueWith(search => Gtk.Application.Invoke((_, _) =>
+            {
+                // Only this part may use the widgets.
+                if (search.IsFaulted)
+                {
+                    result.SetException(search.Exception!.InnerExceptions);
+                    return;
+                }
+
+                bool found = search.Result != null && pdf == document;
+                if (found) ShowArea(search.Result.Value.Page, search.Result.Value.Area.Y);
+                result.SetResult(found);
+            }), TaskScheduler.Default);
+            return result.Task;
+        }
+
+        /// <summary>Adds a highlight to the document over the selected text.</summary>
+        public void HighlightSelection()
+        {
+            try
+            {
+                actions?.HighlightSelection();
+            }
+            catch (Exception ex)
+            {
+                ShowError("Error highlighting.", ex);
+            }
+        }
+
+        [GLib.ConnectBefore]
+        private void OnFindKeyPress(object sender, Gtk.KeyPressEventArgs args)
+        {
+            if (args.Event.Key is not (Gdk.Key.Return or Gdk.Key.KP_Enter or Gdk.Key.ISO_Enter)) return;
+            args.RetVal = true;
+            string text = FindEntry.Text;
+            FindAsync(text, PdfFindOptions.None, args.Event.State.HasFlag(Gdk.ModifierType.ShiftMask)).ContinueWith(search => Gtk.Application.Invoke((_, _) =>
+            {
+                if (search.IsFaulted) ShowError("Error searching.", search.Exception!.InnerException);
+                else if (search.Result || text.Length == 0) FindEntry.StyleContext.RemoveClass("error");
+                else FindEntry.StyleContext.AddClass("error");
+            }), TaskScheduler.Default);
+        }
+
+        // Scrolls to a place on a page, leaving some of what is above it in view.
+        private void ShowArea(int page, double y)
+        {
+            var box = pageBoxes[page];
+            var pixbuf = ((Gtk.Image)box.Child).Pixbuf;
+            double top = box.Allocation.Y + (box.Allocation.Height - pixbuf.Height) / 2 + y * scale;
+            var scroll = scrolledwindow1.Vadjustment;
+            scroll.Value = Math.Max(scroll.Lower, Math.Min(top - (y > 0 ? scroll.PageSize / 4 : 0), scroll.Upper - scroll.PageSize));
+            _ignorePageChange = true;
+            CurrentPage.Value = page;
+            _ignorePageChange = false;
+            vboxImages.QueueDraw();
+        }
+
+        // Draws the pages that look different now.
+        private void OnDocumentChanged(object sender, PdfChangedEventArgs e)
+        {
+            Gtk.Application.Invoke((_, _) =>
+            {
+                if (sender != pdf) return;
+                selection.Forget(e.Pages);
+                foreach (int page in e.Pages)
+                {
+                    if (page < pageBoxes.Count) ((Gtk.Image)pageBoxes[page].Child).Pixbuf = CreatePixbuf(page);
+                }
+            });
+        }
+
+        private void FollowLink(PdfLinkTarget target)
+        {
+            if (actions.GetTarget(target, (int)CurrentPage.Value) is var (page, y))
+            {
+                ShowArea(page, y);
+                return;
+            }
+
+            var args = new PdfLinkEventArgs(target);
+            LinkClicked?.Invoke(this, args);
+            if (args.Handled || PdfActions.GetWebAddress(target) is not { } address) return;
+            try
+            {
+                using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(address.AbsoluteUri) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                ShowError("Error opening the link.", ex);
+            }
+        }
+
+        private void UseField(Gtk.EventBox box, PdfFormWidget widget, Gdk.Event trigger)
+        {
+            var field = widget.Field;
+            if (field.Type is PdfFormFieldType.CheckBox or PdfFormFieldType.RadioButton)
+            {
+                widget.Click();
+                return;
+            }
+
+            if (field.Type == PdfFormFieldType.Text)
+            {
+                ShowEditor(box, widget);
+                return;
+            }
+
+            var menu = new Gtk.Menu();
+            void Add(string text, bool isChosen, System.Action action)
+            {
+                var item = new Gtk.CheckMenuItem(text) { Active = isChosen, UseUnderline = false };
+                item.Activated += (_, _) => action();
+                menu.Append(item);
+            }
+
+            foreach (var (option, isChosen) in PdfActions.GetChoices(field)) Add(option.Label, isChosen, () => PdfActions.Choose(field, option));
+            if (field.IsEditable) Add("Other...", false, () => ShowEditor(box, widget));
+            menu.AttachToWidget(scrolledwindow1, null);
+            menu.ShowAll();
+            menu.PopupAtPointer(trigger);
+        }
+
+        // Text entry next to the field, which changes the field when it is closed.
+        private void ShowEditor(Gtk.EventBox box, PdfFormWidget widget)
+        {
+            editor?.Popdown();
+            var field = widget.Field;
+            string before = field.Value.ReplaceLineEndings("\n");
+            bool keep = true;
+            Gtk.Widget input;
+            Func<string> read;
+            var popover = editor = new Gtk.Popover(box) { Modal = true };
+            int width = Math.Max(160, (int)(widget.Bounds.Width * scale));
+            if (field.IsMultiline)
+            {
+                var view = new Gtk.TextView { WrapMode = Gtk.WrapMode.WordChar };
+                view.Buffer.Text = before;
+                var scroller = new Gtk.ScrolledWindow { ShadowType = Gtk.ShadowType.In };
+                scroller.SetSizeRequest(width, Math.Max(80, (int)(widget.Bounds.Height * scale)));
+                scroller.Add(view);
+                popover.Add(scroller);
+                (input, read) = (view, () => view.Buffer.Text);
+            }
+            else
+            {
+                var entry = new Gtk.Entry(before) { MaxLength = Math.Max(0, field.MaxLength), Visibility = !field.IsPassword };
+                entry.SetSizeRequest(width, -1);
+                entry.Activated += (_, _) => popover.Popdown();
+                popover.Add(entry);
+                (input, read) = (entry, () => entry.Text);
+            }
+
+            input.KeyPressEvent += OnEditorKeyPress;
+            popover.Closed += (_, _) =>
+            {
+                if (editor == popover) editor = null;
+                string value = read();
+                // Whoever opened it is still busy with it.
+                Gtk.Application.Invoke((_, _) => popover.Dispose());
+                if (!keep || value == before) return;
+                try
+                {
+                    field.Value = value;
+                }
+                catch (Exception ex)
+                {
+                    ShowError("Error filling in the field.", ex);
+                }
+            };
+
+            var pixbuf = ((Gtk.Image)box.Child).Pixbuf;
+            var area = widget.Bounds;
+            popover.PointingTo = new Gdk.Rectangle((int)(area.X * scale) + (box.AllocatedWidth - pixbuf.Width) / 2,
+                (int)(area.Y * scale) + (box.AllocatedHeight - pixbuf.Height) / 2, (int)(area.Width * scale), (int)(area.Height * scale));
+            popover.ShowAll();
+            popover.Popup();
+            input.GrabFocus();
+
+            [GLib.ConnectBefore]
+            void OnEditorKeyPress(object sender, Gtk.KeyPressEventArgs args)
+            {
+                if (args.Event.Key != Gdk.Key.Escape) return;
+                keep = false;
+                popover.Popdown();
+                args.RetVal = true;
+            }
         }
 
         private Gdk.Pixbuf CreatePixbuf(int index)
@@ -324,10 +543,15 @@ namespace Majorsilence.PdfWidget.GtkPdf
             if (args.Event.Button == 3)
             {
                 selection.SelectForMenu(page, x, y);
-                ShowPageMenu(args.Event);
+                ShowPageMenu(args.Event, actions.CanAnnotate ? actions.GetAnnotation(page, x, y) : null);
+            }
+            else if (args.Event.Button == 1 && actions.GetField(page, x, y) is { } field)
+            {
+                if (args.Event.Type == Gdk.EventType.ButtonPress) UseField((Gtk.EventBox)sender, field, args.Event);
             }
             else if (args.Event.Button == 1)
             {
+                actions.PressLink(page, x, y);
                 // GTK also sends an ordinary press before each of these.
                 int clicks = args.Event.Type switch { Gdk.EventType.TwoButtonPress => 2, Gdk.EventType.ThreeButtonPress => 3, _ => 1 };
                 selection.Press(page, x, y, clicks, args.Event.State.HasFlag(Gdk.ModifierType.ShiftMask));
@@ -337,7 +561,7 @@ namespace Majorsilence.PdfWidget.GtkPdf
             args.RetVal = true;
         }
 
-        private void ShowPageMenu(Gdk.Event trigger)
+        private void ShowPageMenu(Gdk.Event trigger, PdfAnnotation annotation)
         {
             var menu = new Gtk.Menu();
             void Add(string text, bool enabled, System.Action action)
@@ -350,6 +574,8 @@ namespace Majorsilence.PdfWidget.GtkPdf
             Add(selection.Image == null ? "Copy" : "Copy image", selection.Image != null || selection.HasText, CopySelection);
             Add("Save image as...", selection.Image != null, SaveSelectedImage);
             Add("Select all text", true, SelectAll);
+            Add("Highlight", selection.HasText && actions.CanAnnotate, HighlightSelection);
+            Add("Remove annotation", annotation != null, () => annotation.Remove());
             menu.AttachToWidget(scrolledwindow1, null);
             menu.ShowAll();
             menu.PopupAtPointer(trigger);
@@ -366,7 +592,8 @@ namespace Majorsilence.PdfWidget.GtkPdf
             }
             else
             {
-                box.Window.Cursor = selection.IsText(page, x, y) ? new Gdk.Cursor(box.Display, Gdk.CursorType.Xterm) : null;
+                box.Window.Cursor = actions.IsClickable(page, x, y) ? new Gdk.Cursor(box.Display, Gdk.CursorType.Hand2) :
+                    selection.IsText(page, x, y) ? new Gdk.Cursor(box.Display, Gdk.CursorType.Xterm) : null;
             }
         }
 
@@ -375,6 +602,13 @@ namespace Majorsilence.PdfWidget.GtkPdf
             if (args.Event.Button != 1 || !selection.IsSelecting) return;
             selection.Release();
             vboxImages.QueueDraw();
+            var (page, x, y) = GetPagePoint((Gtk.EventBox)sender, args.Event.X, args.Event.Y);
+            if (actions.ReleaseLink(page, x, y) is { } link)
+            {
+                FollowLink(link.Target);
+                return;
+            }
+
             if (selection.HasText) CopySelection();
         }
 
@@ -399,6 +633,7 @@ namespace Majorsilence.PdfWidget.GtkPdf
             if (selection == null || !args.Event.State.HasFlag(Gdk.ModifierType.ControlMask)) return;
             if (args.Event.Key is Gdk.Key.c or Gdk.Key.C) CopySelection();
             else if (args.Event.Key is Gdk.Key.a or Gdk.Key.A) SelectAll();
+            else if (args.Event.Key is Gdk.Key.f or Gdk.Key.F) FindEntry.GrabFocus();
             else return;
             args.RetVal = true;
         }
@@ -437,6 +672,8 @@ namespace Majorsilence.PdfWidget.GtkPdf
             }
             pdf = PdfDocument.Load(pdfFileName);
             selection = new PdfSelection(pdf);
+            actions = new PdfActions(pdf, selection);
+            pdf.Changed += OnDocumentChanged;
 
             PageCountLabel.Text = @"/" + (pdf.PageCount - 1).ToString();
             CurrentPage.Value = 0;
@@ -459,6 +696,8 @@ namespace Majorsilence.PdfWidget.GtkPdf
             }
             pdf = PdfDocument.Load(pdfFileName);
             selection = new PdfSelection(pdf);
+            actions = new PdfActions(pdf, selection);
+            pdf.Changed += OnDocumentChanged;
 
 
             PageCountLabel.Text = @"/" + (pdf.PageCount - 1).ToString();

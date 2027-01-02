@@ -34,6 +34,13 @@ internal sealed record Cmd(string Value)
 
 internal sealed record Ref(int Num, int Gen)
 {
+    /// <summary>Reads what <see cref="ToString"/> writes.</summary>
+    public static Ref? Parse(string? text)
+    {
+        if (text?.IndexOf('R') is not (> 0 and var end) || !int.TryParse(text.AsSpan(0, end), out int num)) return null;
+        return end == text.Length - 1 ? new Ref(num, 0) : int.TryParse(text.AsSpan(end + 1), out int gen) ? new Ref(num, gen) : null;
+    }
+
     public override string ToString() => Gen == 0 ? $"{Num}R" : $"{Num}R{Gen}";
 }
 
@@ -98,6 +105,7 @@ internal sealed class Dict(IObjectSource? xref = null)
     public object? GetRaw(string key) => map.GetValueOrDefault(key);
     public bool Has(string key) => map.ContainsKey(key);
     public void Set(string key, object? value) => map[key] = value;
+    public void Remove(string key) => map.Remove(key);
     public void SetIfNotExists(string key, object? value) => map.TryAdd(key, value);
 
     public double GetNumber(string key, double fallback = 0) => Primitives.ToNumber(Get(key), fallback);
